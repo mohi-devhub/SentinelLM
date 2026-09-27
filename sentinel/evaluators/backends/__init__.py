@@ -5,6 +5,7 @@
     local — the per-check local models in sentinel/evaluators/{input,output}
     llm   — an LLM judge (sentinel/evaluators/backends/llm.py)
     jev   — TypeSafe's Jev System One model (sentinel/evaluators/backends/jev.py)
+    cascade — jev first, escalating uncertain checks to llm (backends/cascade.py)
 
 A remote backend implements only the checks in CHECKS; every other evaluator
 stays local. Each check is one yes/no question, worded identically for every
@@ -75,6 +76,7 @@ class RemoteCheckEvaluator(BaseEvaluator):
 
     def __init__(self, config: dict) -> None:
         # Read before super().__init__, which calls _load_model()
+        self.full_config = config
         self.backend_config: dict = config.get("guardrails", {}).get(self.backend, {})
         super().__init__(config)
         # fallback: open (default) → an error fails open like every evaluator.
@@ -134,4 +136,10 @@ def backend_classes(backend: str) -> dict[str, type[BaseEvaluator]]:
         from sentinel.evaluators.backends.jev import JevEvaluator  # noqa: PLC0415
 
         return _per_check(JevEvaluator)
-    raise ValueError(f"unknown guardrails.backend {backend!r} (expected local | llm | jev)")
+    if backend == "cascade":
+        from sentinel.evaluators.backends.cascade import CascadeEvaluator  # noqa: PLC0415
+
+        return _per_check(CascadeEvaluator)
+    raise ValueError(
+        f"unknown guardrails.backend {backend!r} (expected local | llm | jev | cascade)"
+    )

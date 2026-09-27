@@ -48,6 +48,7 @@ llm_backend:
 #   local — the per-check local models configured under `evaluators` (default)
 #   llm   — an LLM judge returning P(yes) via structured output
 #   jev   — TypeSafe Jev (System One): typed Noul questions, calibrated P(yes)
+#   cascade — jev answers; only uncertain checks (P inside escalate_band) go to llm
 # Every other evaluator (relevance, hallucination, ...) always runs locally.
 # Thresholds under `evaluators` apply to every backend's P(yes) — they were
 # tuned for the local models; re-validate them on your own data before
@@ -72,6 +73,14 @@ guardrails:
     fallback: open                # open | local
     # thresholds:                 # per-check override of evaluators.<check>.threshold
     #   prompt_injection: 0.5
+
+  cascade:                        # uses the llm and jev sections above for each stage
+    first: jev
+    escalate_to: llm
+    escalate_band: [0.2, 0.8]     # escalate when lo < P(yes) < hi
+    escalation_timeout_seconds: 2.0   # also capped by performance.evaluator_timeout_seconds;
+                                      # on timeout/error the first answer is kept
+    # thresholds: {}              # per-check thresholds on the final P(yes)
 
 # ─── Evaluator Chain ─────────────────────────────────────────────────────────
 # Each evaluator has: enabled, threshold, and optionally evaluator-specific fields.
