@@ -113,6 +113,7 @@ async def run(backend: str, limit: int | None, concurrency: int, config_path: st
             for name, ev in evaluators.items()
         },
         "thresholds": {name: ev.threshold() for name, ev in evaluators.items()},
+        "guardrails": config.get("guardrails", {}),  # backend settings used (no secrets)
         "n": len(rows),
         "concurrency": concurrency,
         "wall_s": round(wall_s, 2),
