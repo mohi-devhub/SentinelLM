@@ -32,6 +32,7 @@ from __future__ import annotations
 
 import asyncio
 import time
+from typing import cast
 
 from sentinel.evaluators.backends import RemoteCheckEvaluator, backend_classes
 
@@ -47,8 +48,11 @@ class CascadeEvaluator(RemoteCheckEvaluator):
         self._second_name: str = cfg.get("escalate_to", "llm")
         if "cascade" in (self._first_name, self._second_name):
             raise ValueError("guardrails.cascade stages must be llm or jev, not cascade")
-        self._first = backend_classes(self._first_name)[self.name](self.full_config)
-        self._second = backend_classes(self._second_name)[self.name](self.full_config)
+        stages = (self._first_name, self._second_name)
+        self._first, self._second = (
+            cast(RemoteCheckEvaluator, backend_classes(stage)[self.name](self.full_config))
+            for stage in stages
+        )
         self._within = float(cfg.get("escalate_within", 0.2))
         self._escalation_timeout = float(cfg.get("escalation_timeout_seconds", 2.0))
         self._chain_timeout = float(
@@ -105,7 +109,7 @@ class CascadeEvaluator(RemoteCheckEvaluator):
         }
 
     @property
-    def max_chunk_chars(self) -> int | None:  # type: ignore[override]
+    def max_chunk_chars(self) -> int:  # type: ignore[override]
         """Both stages see the same window, so split for the stricter one."""
         return min(self._first.max_chunk_chars, self._second.max_chunk_chars)
 

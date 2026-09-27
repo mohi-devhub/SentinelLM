@@ -100,7 +100,7 @@ class RemoteCheckEvaluator(BaseEvaluator):
         return CHECKS[self.name]
 
     @property
-    def max_chunk_chars(self) -> int | None:  # type: ignore[override]
+    def max_chunk_chars(self) -> int:  # type: ignore[override]
         return int(
             self.backend_config.get("max_chars_per_request", _DEFAULT_MAX_CHARS[self.backend])
         )
@@ -122,8 +122,8 @@ class RemoteCheckEvaluator(BaseEvaluator):
         except Exception as e:
             if self._fallback is None:
                 raise
-            score, metadata = await self._fallback._run_inference(payload)
-            return score, {**(metadata or {}), "fallback": "local", "backend_error": str(e)}
+            score, local_meta = await self._fallback._run_inference(payload)
+            return score, {**(local_meta or {}), "fallback": "local", "backend_error": str(e)}
         return min(max(probability, 0.0), 1.0), metadata
 
     async def _ask(self, text: str) -> tuple[float, dict]:

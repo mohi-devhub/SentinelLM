@@ -330,8 +330,9 @@ async def chat_completions(
 
         # Look up the threshold for the blocking evaluator for the error body
         ev_threshold: float = 0.8
+        size = (oversized.metadata or {}) if oversized is not None else {}
         if blocked_by is oversized:
-            ev_threshold = oversized.metadata["max_input_chars"]  # score is the char count
+            ev_threshold = size["max_input_chars"]  # score is the char count here
         for ev in http_request.app.state.input_evaluators:
             if ev.name == blocked_by.evaluator_name:
                 # the cascade records which stage's threshold decided the block
@@ -350,8 +351,7 @@ async def chat_completions(
                     "score": blocked_by.score,
                     "threshold": ev_threshold,
                     "message": (
-                        "Input too large to screen "
-                        f"({oversized.metadata['chars']} > {ev_threshold} characters)."
+                        f"Input too large to screen ({size['chars']} > {ev_threshold} characters)."
                         if blocked_by is oversized
                         else "Request blocked by SentinelLM input guardrail."
                     ),

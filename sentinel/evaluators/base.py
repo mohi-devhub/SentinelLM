@@ -222,9 +222,13 @@ class BaseEvaluator(ABC):
 
         step = size - self.chunk_overlap_chars
         windows = [text[i : i + size] for i in range(0, len(text) - self.chunk_overlap_chars, step)]
-        scored = await asyncio.gather(
-            *(self._run_inference(replace(payload, **{field_name: w})) for w in windows)
-        )
+
+        def window(w: str) -> EvalPayload:
+            if field_name == "input_text":
+                return replace(payload, input_text=w)
+            return replace(payload, output_text=w)
+
+        scored = await asyncio.gather(*(self._run_inference(window(w)) for w in windows))
         score, metadata = max(scored, key=lambda sm: sm[0])
         return score, {**(metadata or {}), "chunks": len(windows)}
 
