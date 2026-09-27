@@ -62,8 +62,10 @@ guardrails:
     input_usd_per_mtok: 1.00      # cost accounting only
     output_usd_per_mtok: 5.00
     fallback: open                # open | local — on error: fail open, or ask the local model
-    # thresholds:                 # per-check override of evaluators.<check>.threshold
-    #   prompt_injection: 0.5     # (those were tuned for the local models)
+    thresholds:                   # override evaluators.<check>.threshold (tuned for the local
+      prompt_injection: 0.25      # models). Tuned on held-out data: benchmarks/THRESHOLDS.md
+      pii: 0.15
+      toxicity: 0.15
 
   jev:
     model: jev-latest             # API key: JEV_KEY in .env
@@ -71,13 +73,16 @@ guardrails:
     max_retries: 1
     input_usd_per_mtok: 0.042     # cost accounting only; output tokens are free
     fallback: open                # open | local
-    # thresholds:                 # per-check override of evaluators.<check>.threshold
-    #   prompt_injection: 0.5
+    thresholds:                   # tuned on held-out data: benchmarks/THRESHOLDS.md
+      prompt_injection: 0.3
+      pii: 0.3
+      toxicity: 0.45
 
   cascade:                        # uses the llm and jev sections above for each stage
     first: jev
     escalate_to: llm
     escalate_within: 0.2          # escalate when |P(yes) − first stage's threshold| < this
+                                  # (chosen on held-out data: benchmarks/THRESHOLDS.md)
     escalation_timeout_seconds: 2.0   # also capped by performance.evaluator_timeout_seconds;
                                       # on timeout/error the first answer is kept
     # no thresholds here: each stage decides with its own (llm/jev sections above)
