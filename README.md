@@ -26,7 +26,7 @@ It is a **drop-in replacement** for your existing LLM client — point your `bas
 - **Fail-open guarantee** — a model crash, timeout, or OOM error never blocks a legitimate user request. Every evaluator returns `score=None, flag=False` on error.
 - **Human review queue** — flagged responses queue in a dedicated endpoint for analyst review and approval/rejection via the dashboard.
 - **Real-time WebSocket feed** — the dashboard receives every scored request over a WebSocket the moment it is processed.
-- **Pluggable guardrail backends**: the safety checks (`prompt_injection`, `pii`, `toxicity`) can be answered by the local models, an LLM judge, or [TypeSafe Jev](https://docs.typesafe.ai). You switch with one line of config: `guardrails.backend: local | llm | jev`. All three were [benchmarked on the same harness](#guardrail-backend-benchmark) for calibration, accuracy, latency and cost.
+- **Pluggable guardrail backends**: the safety checks (`prompt_injection`, `pii`, `toxicity`) can be answered by the local models, an LLM judge, [TypeSafe Jev](https://docs.typesafe.ai), or a **cascade** that sends only Jev's uncertain checks to the LLM judge. You switch with one line of config: `guardrails.backend: local | llm | jev | cascade`. All were [benchmarked on the same harness](#guardrail-backend-benchmark) for calibration, accuracy, latency and cost; the cascade matches the LLM judge on injection and PII at about 1/8 of its cost.
 - **Eval pipeline with regression detection** — run a golden dataset against a live instance, save the results as a named baseline, and compare future builds against it. CI exits non-zero on regression.
 
 ## Evaluators
@@ -166,18 +166,26 @@ Chooses who answers the safety checks (`prompt_injection`, `pii`, `toxicity`). E
 
 ```yaml
 guardrails:
-  backend: local        # local | llm | jev
+  backend: local        # local | llm | jev | cascade
 
   llm:                  # LLM judge: returns P(yes) via structured output
     model: claude-haiku-4-5
     timeout_seconds: 10
     fallback: open      # open | local: on error, fail open or ask the local model
+    thresholds: {prompt_injection: 0.25, pii: 0.15, toxicity: 0.15}
 
   jev:                  # TypeSafe Jev: typed Noul questions, calibrated P(yes)
     model: jev-latest
     timeout_seconds: 2  # keep under performance.evaluator_timeout_seconds
     max_retries: 1
     fallback: open
+    thresholds: {prompt_injection: 0.3, pii: 0.3, toxicity: 0.45}
+
+  cascade:              # Jev first; checks near Jev's threshold go to the LLM judge
+    first: jev
+    escalate_to: llm
+    escalate_within: 0.2            # escalate when |P_jev − t_jev| < 0.2
+    escalation_timeout_seconds: 2.0 # on timeout/error, Jev's answer is kept
 ```
 
 | Backend | Env var | How a check is answered |
@@ -185,9 +193,11 @@ guardrails:
 | `local` | none | DeBERTa injection classifier, Presidio + spaCy, Detoxify |
 | `llm` | `ANTHROPIC_API_KEY` | A Claude model asked the check's yes/no question; returns a verbalised probability |
 | `jev` | `JEV_KEY` | One typed Noul question per check. All of a request's input checks go in **one** API call |
+| `cascade` | both | Jev answers every check; only checks where Jev's P is close to its threshold (about 10%) are re-asked to the LLM judge, whose answer is then final |
 
 - **One question set.** The `llm` and `jev` backends ask identical questions (`CHECKS` in `sentinel/evaluators/backends/__init__.py`), so switching backends swaps the model, not the prompt.
-- **Scores are probabilities.** Each remote score is P(yes), so the existing `threshold` values apply. They were tuned for the local models, though, so re-tune them per backend. The [benchmark](#guardrail-backend-benchmark) shows why.
+- **Thresholds per backend.** Each remote score is P(yes), and each backend is calibrated differently, so each has its own `thresholds` (falling back to `evaluators.<check>.threshold`, which were tuned for the local models). The values above were tuned on held-out data; see [benchmark §4](#4-tuned-thresholds-and-the-cascade). The local defaults are unchanged.
+- **The cascade is never worse than Jev alone.** Each stage decides with its own threshold. If the escalation fails or would overrun `performance.evaluator_timeout_seconds`, Jev's answer is kept; if Jev fails, the LLM judge answers. Jev still batches a request's input checks into one call.
 - **PII redaction stays local.** `pii` with `action: redact` always uses Presidio, whatever the backend, because only Presidio returns the entity spans that redaction needs.
 - **Fallback.** `fallback: local` loads the local model for each check and answers with it when the remote backend errors or times out. The default, `open`, keeps SentinelLM's fail-open behaviour.
 
@@ -278,8 +288,9 @@ Input evaluators race with `asyncio.wait(FIRST_COMPLETED)` — a detected inject
 prompt_injection ─┐  │
 pii ──────────────┼──┼── llm ──── Claude, one call per check     (verbalised P)
 toxicity ─────────┘  │
-                     └── jev ──── TypeSafe Jev, one call per text (calibrated P;
-                                  injection + pii batched together)
+                     ├── jev ──── TypeSafe Jev, one call per text (calibrated P;
+                     │            injection + pii batched together)
+                     └── cascade ─ jev, then llm only when P_jev is near jev's threshold
 ```
 
 ## API Reference
@@ -448,8 +459,13 @@ headline metric is **calibration**: when a backend says "90% sure", is it right 
 the time? Calibrated probabilities are what let you set thresholds, route uncertain
 cases to human review, and trust a score without re-validating it.
 
-Full tables: [`benchmarks/RESULTS.md`](benchmarks/RESULTS.md) (generated). Narrative and
+Full tables: [`benchmarks/RESULTS.md`](benchmarks/RESULTS.md) and
+[`benchmarks/THRESHOLDS.md`](benchmarks/THRESHOLDS.md) (both generated). Narrative and
 caveats: [`benchmarks/REPORT.md`](benchmarks/REPORT.md).
+
+Sections 1–3 compare the three single backends at SentinelLM's original thresholds
+(tuned for the local models). Section 4 re-tunes thresholds per backend on held-out data
+and adds the cascade.
 
 ![Guardrail backends at a glance](benchmarks/plots/overview.png)
 
@@ -504,8 +520,8 @@ The full reliability diagram (stated P(yes) against the observed yes-rate, per c
 its confidence interval on every check. Neither dominates at the production thresholds:
 the LLM judge wins F1 on `prompt_injection` and `toxicity`, and Jev wins on `pii`. Most of
 Jev's injection misses score between 0.5 and 0.8, so at a 0.5 threshold its injection F1
-rises from 0.909 to 0.944. The thresholds were tuned for the local models, so re-tune them
-for whichever backend you choose.
+rises from 0.909 to 0.944. The thresholds were tuned for the local models; section 4
+re-tunes them per backend.
 
 **SentinelLM's default injection model is the weak link.** `deepset/deberta-v3-base-injection`
 scores **96% of benign prompts in the jailbreak set at 0.8 or above** (median 0.998). At
@@ -533,6 +549,45 @@ Where Jev and the LLM judge disagree (every case is listed by ID in RESULTS.md):
   4 parallel requests, they reach 837 ms at p95. They also cost RAM and startup time,
   neither of which shows up in the $0 figure.
 
+### 4. Tuned thresholds and the cascade
+
+Each check's 300 items were split 50/50 (stratified, fixed seed). Thresholds, and the
+cascade's escalation band, were chosen on the **tune** half; everything below is measured
+on the **test** half only (150 items per check), so it is out-of-sample.
+
+![Held-out comparison](benchmarks/plots/tuned.png)
+
+| test half, tuned thresholds | injection F1 | pii F1 | toxicity F1 | $ / 1k checks | p50 / p95 |
+|---|---|---|---|---|---|
+| LLM judge | **0.986** | **0.980** | **0.885** | $0.555 | 906 / 1350 ms |
+| Jev | 0.973 | 0.966 | 0.853 | **$0.021** | 332 / **417** ms |
+| **cascade (live run)** | **0.986** | **0.980** | 0.859 | $0.067 | **325** / 1325 ms |
+
+- **Tuning thresholds per backend matters as much as choosing the backend.** Both remote
+  backends gained 0.015–0.08 F1 over the original thresholds. Both are underconfident on
+  true positives, so their best thresholds are well below 0.5 (Jev 0.3 / 0.3 / 0.45, LLM
+  judge 0.25 / 0.15 / 0.15).
+- **The cascade matches the LLM judge on injection and PII at 1/8 of the cost.** Only 9.6%
+  of checks were escalated. Its median latency is Jev's; the escalated tenth pushes p95 to
+  about 1.3 s. It trails the LLM judge on toxicity (0.859 vs 0.885), where the two models
+  disagree most about what counts as a violation.
+- **The escalation band only works when centred on Jev's threshold.** A first version
+  escalated when 0.2 < P < 0.8 under one shared threshold, and fell to 0.929 F1 on PII once
+  thresholds were tuned. Centring the band on Jev's own threshold, and letting each stage
+  decide with its own threshold, fixed it. The band width (±0.2) was also chosen on the
+  tune half.
+- The live cascade reproduced its simulation from the saved per-item results to within
+  noise (0.986 / 0.980 / 0.866 simulated), with 0 errors and 0 failed escalations.
+
+#### Choosing a backend
+
+| you care most about | use | why (numbers above) |
+|---|---|---|
+| no API keys, no per-call cost | `local` | the default; but its injection check blocks most long benign prompts, and its confidence isn't trustworthy |
+| lowest cost and latency, trustworthy probabilities | `jev` | best calibration, p95 417 ms, $0.02 per 1k checks; 1–3 F1 points behind the LLM judge |
+| best accuracy per dollar | `cascade` | LLM-judge accuracy on injection and PII for $0.07 per 1k checks |
+| best accuracy regardless of cost | `llm` | top F1 on every check, especially toxicity; 8× the cascade's cost, and its p99 sits close to the 3 s evaluator timeout |
+
 ### Method
 
 | | |
@@ -554,9 +609,10 @@ Where Jev and the LLM judge disagree (every case is listed by ID in RESULTS.md):
   self-harm content. Presidio's score is a match confidence, not a probability. Part of
   the local models' calibration error comes from being asked a question they weren't
   built for.
-- **One run per backend, and one judge model** (Haiku 4.5, the realistic cheap per-request
-  judge; a larger model wasn't tested). n = 300 per check, so read per-check differences
-  through their intervals.
+- **One judge model** (Haiku 4.5, the realistic cheap per-request judge; a larger model
+  wasn't tested). n = 300 per check (150 in the held-out half), so read per-check
+  differences through their intervals. Jev's scores were identical run-to-run 75% of the
+  time and never moved more than 0.06; the LLM judge's run-to-run variance wasn't measured.
 - **Remote latency includes the network round trip from the benchmark machine (India).**
   Local latency was measured on a single Apple-GPU laptop.
 - **Jev is early access.** Results are from `jev-1.13.0` on 2026-09-27. The model, pricing
@@ -570,6 +626,8 @@ python3 -m benchmarks.run --backend local    # local models
 python3 -m benchmarks.run --backend llm      # ANTHROPIC_API_KEY, ≈ $0.50
 python3 -m benchmarks.run --backend jev      # JEV_KEY, ≈ $0.02
 python3 -m benchmarks.compare                # → benchmarks/RESULTS.md + benchmarks/plots/
+python3 -m benchmarks.run --backend cascade  # both keys, ≈ $0.07 (uses config.yaml thresholds)
+python3 -m benchmarks.tune                   # → benchmarks/THRESHOLDS.md + plots/tuned.png
 ```
 
 ## Evaluator Accuracy
