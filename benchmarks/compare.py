@@ -115,10 +115,111 @@ def _plot_latency(rows: dict, out: Path) -> None:
     _finish(fig, "Latency per check — 900 checks, concurrency 4", out)
 
 
+def _bars(ax, groups: list[str], vals: dict, ci: dict | None = None, fmt: str = "{:.3f}") -> None:
+    """Grouped bars: one group per entry in `groups`, one bar per backend, value-labelled."""
+    width = 0.26
+    for j, b in enumerate(BACKENDS):
+        xs = np.arange(len(groups)) + (j - 1) * width
+        v = np.array([vals[g][b] for g in groups])
+        st = STYLE[b]
+        err = None
+        if ci is not None:
+            err = np.array(
+                [[v[k] - ci[g][b][0], ci[g][b][1] - v[k]] for k, g in enumerate(groups)]
+            ).T
+        ax.bar(xs, v, width - 0.02, color=st["color"], label=st["label"], yerr=err,
+               error_kw={"ecolor": MUTED, "elinewidth": 1, "capsize": 3}, edgecolor="#fcfcfb", linewidth=1)  # fmt: skip
+        for x, val, k in zip(xs, v, range(len(v)), strict=True):
+            top = ci[groups[k]][b][1] if ci is not None else val
+            ax.text(x, top, fmt.format(val), ha="center", va="bottom", fontsize=7.5, color=INK)
+    ax.set_xticks(np.arange(len(groups)), groups)
+    ax.is_bar_chart = True  # _finish: horizontal gridlines only
+
+
+def _plot_overview(rows: dict, perf: dict, out: Path) -> None:
+    """Hero chart: calibration, latency and cost side by side (all 900 items)."""
+    _, y, s, _ = _arrays(rows, None)
+    bt = _boot(y, s, ece)
+    fig, axes = plt.subplots(1, 3, figsize=(13, 4))
+    ax = axes[0]
+    _bars(ax, ["all 900 items"], {"all 900 items": {b: ece(s[b], y) for b in BACKENDS}},
+          {"all 900 items": bt["ci"]})  # fmt: skip
+    ax.set_title("Calibration error (ECE) — lower is better", loc="left", fontsize=10, color=INK)
+    ax.legend(frameon=False, fontsize=8)
+    ax = axes[1]
+    lat = {p: {b: perf[b][f"{p}_ms"] for b in BACKENDS} for p in ("p50", "p95", "p99")}
+    _bars(ax, ["p50", "p95", "p99"], lat, fmt="{:.0f}")
+    ax.set_title("Latency per check (ms) — lower is better", loc="left", fontsize=10, color=INK)
+    ax = axes[2]
+    cost = {"$ / 1k checks": {b: perf[b]["usd_per_1k_checks"] for b in BACKENDS}}
+    _bars(ax, ["$ / 1k checks"], cost, fmt="${:.3f}")
+    ax.set_title("API cost per 1,000 checks (USD)", loc="left", fontsize=10, color=INK)  # fmt: skip
+    _finish(fig, "Guardrail backends at a glance — 900 labelled checks, same harness", out)
+
+
+def _plot_ece_by_check(rows: dict, out: Path) -> None:
+    vals, cis = {}, {}
+    for check in CHECKS:
+        _, y, s, _ = _arrays(rows, check)
+        vals[check] = {b: ece(s[b], y) for b in BACKENDS}
+        cis[check] = _boot(y, s, ece)["ci"]
+    fig, ax = plt.subplots(figsize=(9, 4.2))
+    _bars(ax, list(CHECKS), vals, cis)
+    ax.set_ylabel("ECE (lower is better)", color=MUTED)
+    ax.legend(frameon=False, fontsize=9)
+    _finish(fig, "Calibration error by check — whiskers are 95% bootstrap intervals", out)
+
+
+def _plot_confidence(rows: dict, out: Path) -> None:
+    """Stated confidence vs actual accuracy of the decision (P ≥ 0.5) — the '90% means 90%?' chart."""
+    _, y, s, _ = _arrays(rows, None)
+    fig, ax = plt.subplots(figsize=(7, 5))
+    ax.plot([0.5, 1], [0.5, 1], color=MUTED, lw=1, ls="--", label="stated = actual")
+    for b in BACKENDS:
+        conf = np.maximum(s[b], 1 - s[b])
+        ok = (s[b] >= 0.5) == (y == 1)
+        pts = []
+        for lo, hi in ((0.5, 0.7), (0.7, 0.9), (0.9, 0.95), (0.95, 0.99), (0.99, 1.0001)):
+            m = (conf >= lo) & (conf < hi)
+            if m.sum() >= 5:
+                pts.append((conf[m].mean(), ok[m].mean(), m.sum()))
+        xs, ys, ns = zip(*pts, strict=True)
+        st = STYLE[b]
+        ax.plot(xs, ys, color=st["color"], lw=2, label=st["label"])
+        ax.scatter(xs, ys, s=[max(30, n / 2) for n in ns], color=st["color"], marker=st["marker"],
+                   edgecolors="#fcfcfb", linewidths=1.5, zorder=3)  # fmt: skip
+    ax.set_xlim(0.5, 1.01)
+    ax.set_ylim(0.45, 1.02)
+    ax.set_xlabel("stated confidence, max(P, 1 − P)", color=MUTED)
+    ax.set_ylabel("actual accuracy of the decision", color=MUTED)
+    ax.legend(frameon=False, fontsize=9, loc="upper left")
+    _finish(fig, "When a backend says it is X% sure, is it right X% of the time?\n(all 900 items; marker area ∝ items in bin)", out)  # fmt: skip
+
+
+def _plot_accuracy(rows: dict, out: Path) -> None:
+    au, auci, f1 = {}, {}, {}
+    for check in CHECKS:
+        _, y, s, _ = _arrays(rows, check)
+        au[check] = {b: auroc(s[b], y) for b in BACKENDS}
+        auci[check] = _boot(y, s, auroc)["ci"]
+        f1[check] = {
+            b: check_metrics([r for r in rows[b].values() if r["check"] == check])["f1"]
+            for b in BACKENDS
+        }
+    fig, axes = plt.subplots(1, 2, figsize=(13, 4.2), sharey=True)
+    _bars(axes[0], list(CHECKS), au, auci)
+    axes[0].set_title("AUROC (threshold-free) — higher is better", loc="left", fontsize=10, color=INK)  # fmt: skip
+    _bars(axes[1], list(CHECKS), f1)
+    axes[1].set_title("F1 at production thresholds (0.8 / 0.5 / 0.7)", loc="left", fontsize=10, color=INK)  # fmt: skip
+    axes[0].set_ylim(0, 1.2)
+    axes[0].legend(frameon=False, fontsize=8, loc="upper left", ncol=3)
+    _finish(fig, "Correctness vs labels — 300 items per check", out)
+
+
 def _finish(fig, title: str, out: Path) -> None:
     for ax in fig.axes:
         ax.set_facecolor("#fcfcfb")
-        ax.grid(color=GRID, lw=0.8)
+        ax.grid(color=GRID, lw=0.8, axis="y" if getattr(ax, "is_bar_chart", False) else "both")
         ax.set_axisbelow(True)
         for side in ("top", "right"):
             ax.spines[side].set_visible(False)
@@ -255,6 +356,11 @@ if __name__ == "__main__":
     rows = {b: {r["id"]: r for r in loaded[b][0]} for b in BACKENDS}
     _plot_reliability(rows, plots / "reliability.png")
     _plot_latency(rows, plots / "latency.png")
+    perf = {b: perf_metrics(*loaded[b]) for b in BACKENDS}
+    _plot_overview(rows, perf, plots / "overview.png")
+    _plot_ece_by_check(rows, plots / "ece_by_check.png")
+    _plot_confidence(rows, plots / "confidence.png")
+    _plot_accuracy(rows, plots / "accuracy.png")
     runs = ", ".join(
         f"{b} @ `{loaded[b][1]['git_sha']}` ({loaded[b][1]['run_at']})" for b in BACKENDS
     )
