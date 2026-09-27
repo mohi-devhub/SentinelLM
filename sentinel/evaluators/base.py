@@ -91,6 +91,11 @@ class EvalResult:
     # Always paired with score=None and flag=False (fail-open).
     error: str | None = None
 
+    # Certainty of the yes/no decision in [0, 1], |2p - 1| for a calibrated
+    # probability p. Set only by evaluators whose score IS a probability
+    # (the llm/jev guardrail backends); None for local models.
+    confidence: float | None = None
+
 
 class BaseEvaluator(ABC):
     """Abstract base class that every evaluator must subclass.
@@ -109,6 +114,10 @@ class BaseEvaluator(ABC):
     name: str
     runs_on: Literal["input", "output"]
     flag_direction: Literal["above", "below"]
+
+    # True when the score is a calibrated P(yes) — evaluate() then fills
+    # EvalResult.confidence. Local models leave it False (unchanged output).
+    probabilistic: bool = False
 
     # ── Initialization ───────────────────────────────────────────────────────
 
@@ -180,6 +189,7 @@ class BaseEvaluator(ABC):
                 flag=False,  # chain runner sets this after applying threshold
                 latency_ms=latency_ms,
                 metadata=metadata,
+                confidence=abs(2 * score - 1) if self.probabilistic else None,
             )
 
         except Exception as e:
