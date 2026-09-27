@@ -267,7 +267,9 @@ def _cascade(jev_system_one: AsyncMock, llm_parse: AsyncMock, chain_timeout: flo
     jev._batcher = jev._Batcher(client, "jev-test")
     config = _jev_config()
     config["guardrails"]["backend"] = "cascade"
-    config["guardrails"]["cascade"] = {"escalate_band": [0.2, 0.8]}
+    config["guardrails"]["cascade"] = {"escalate_within": 0.2}
+    config["guardrails"]["jev"]["thresholds"] = {"prompt_injection": 0.5, "pii": 0.5}
+    config["guardrails"]["llm"]["thresholds"] = {"prompt_injection": 0.4, "pii": 0.4}
     config["performance"] = {"evaluator_timeout_seconds": chain_timeout}
     classes = resolve_classes(config)
     evs = {n: classes[n](config) for n in ("prompt_injection", "pii")}
@@ -300,6 +302,7 @@ async def test_cascade_escalates_uncertain_answer_to_llm():
     meta = result.metadata
     assert meta["escalated"] is True and meta["answered_by"] == "llm"
     assert meta["first_p"] == 0.55 and meta["second_p"] == 0.9
+    assert meta["threshold"] == 0.4  # the LLM stage decided, so its threshold applies
     jev_cost, llm_cost = 1000 * 0.042 / 1e6, (1000 * 1.0 + 10 * 5.0) / 1e6
     assert meta["cost_usd"] == pytest.approx(jev_cost + llm_cost)
 
@@ -369,3 +372,34 @@ async def test_cascade_first_stage_still_batches_input_checks():
 
     jev_call.assert_awaited_once()
     assert set(jev_call.call_args.kwargs["questions"]) == {"prompt_injection", "pii"}
+
+
+@pytest.mark.asyncio
+async def test_cascade_band_is_centred_on_the_first_stage_threshold():
+    evs = _cascade(AsyncMock(side_effect=lambda **kw: _jev_response(pii=P)), AsyncMock())
+    evs["pii"]._first.backend_config["thresholds"] = {"pii": 0.3}
+    evs["pii"]._second._model.messages.parse = AsyncMock(return_value=_response(0.9))
+
+    for P, escalated in ((0.45, True), (0.15, True), (0.55, False), (0.05, False)):
+        result = await evs["pii"].evaluate(EvalPayload(input_text=f"text {P}"))
+        assert result.metadata["escalated"] is escalated, P
+
+
+@pytest.mark.asyncio
+async def test_chain_decides_with_the_threshold_of_the_stage_that_answered():
+    from sentinel.chain.runner import run_input_chain
+
+    # Jev 0.55 is near its threshold (0.5) → escalated; the LLM says 0.45, which is
+    # above the LLM's own threshold (0.4) but would pass under Jev's (0.5).
+    evs = _cascade(
+        AsyncMock(return_value=_jev_response(prompt_injection=0.55, pii=0.01)),
+        AsyncMock(return_value=_response(0.45)),
+    )
+
+    results, blocked_by = await run_input_chain(
+        EvalPayload(input_text="x"), [evs["prompt_injection"], evs["pii"]]
+    )
+
+    injection = next(r for r in results if r.evaluator_name == "prompt_injection")
+    assert injection.score == 0.45 and injection.flag is True
+    assert blocked_by is injection
