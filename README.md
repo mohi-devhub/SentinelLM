@@ -19,11 +19,12 @@ It is a **drop-in replacement** for your existing LLM client — point your `bas
 ## Key Features
 
 - **Dual-layer evaluation** — input evaluators block harmful requests before the LLM is called; output evaluators flag low-quality responses without adding latency to the happy path.
-- **Concurrent input chain with first-block short-circuit** — all input evaluators race in parallel using `asyncio.wait(FIRST_COMPLETED)`. A detected injection doesn't wait for PII to finish.
-- **PII redact-or-block** — PII can be automatically redacted from the request (allowing it through with sensitive data removed) or hard-blocked. Configurable per deployment.
+- **Concurrent input chain with first-block short-circuit** — all input evaluators race in parallel using `asyncio.wait(FIRST_COMPLETED)`. A detected injection doesn't wait for PII to finish. **Every user message is screened**, not just the latest, so an injection planted in an earlier (possibly forged) turn is caught too.
+- **PII redact-or-block** — PII can be automatically redacted from the request (allowing it through with sensitive data removed) or hard-blocked, in whichever user message it appears. Configurable per deployment.
+- **Padding-resistant** — long text is scored in overlapping windows (highest score wins), and input too large to screen in time is blocked rather than passed through. See [Input limits and failure policy](#input-limits-and-failure-policy).
 - **Shadow mode** — run all evaluators and log scores without ever blocking a request. Use it to tune thresholds in production before enforcing them.
 - **Redis caching** — input evaluator scores are cached by a SHA-256 hash of (input + config version). Repeated inputs cost zero model inference. Cache keys automatically invalidate when you change evaluator config.
-- **Fail-open guarantee** — a model crash, timeout, or OOM error never blocks a legitimate user request. Every evaluator returns `score=None, flag=False` on error.
+- **Fail-open by default, fail-closed on request** — a model crash, timeout, or OOM error never blocks a legitimate user request: every evaluator returns `score=None, flag=False` on error. Set `on_error: block` on an input check to fail closed instead (e.g. when a remote guardrail backend is down).
 - **Human review queue** — flagged responses queue in a dedicated endpoint for analyst review and approval/rejection via the dashboard.
 - **Real-time WebSocket feed** — the dashboard receives every scored request over a WebSocket the moment it is processed.
 - **Pluggable guardrail backends**: the safety checks (`prompt_injection`, `pii`, `toxicity`) can be answered by the local models, an LLM judge, [TypeSafe Jev](https://docs.typesafe.ai), or a **cascade** that sends only Jev's uncertain checks to the LLM judge. You switch with one line of config: `guardrails.backend: local | llm | jev | cascade`. All were [benchmarked on the same harness](#guardrail-backend-benchmark) for calibration, accuracy, latency and cost; the cascade matches the LLM judge on injection and PII at about 1/8 of its cost.
@@ -50,7 +51,7 @@ Eight evaluators across two layers. Input evaluators run before the LLM call and
 
 ³ Deterministic, not a model: strips markdown image tags (`![...](url)`) pointing at external URLs from LLM output — a known data-exfiltration technique, since a client that eagerly renders markdown auto-fetches the URL, leaking anything encoded in it before a human reads the reply. Only protects the non-streaming response path — see `sentinel/evaluators/output/exfiltration.py`.
 
-All evaluators are **fail-open** — a model crash or timeout never blocks a legitimate request.
+All evaluators are **fail-open** by default: a model crash or timeout never blocks a legitimate request. Input checks can opt into failing closed with `on_error: block`.
 
 The table lists the default `local` backend. With `guardrails.backend: llm` or `jev`, the `prompt_injection`, `pii` and `toxicity` checks are answered by that backend instead, and the other five always run locally. See [Guardrail backend](#guardrail-backend).
 
@@ -229,6 +230,42 @@ evaluators:
 Set `enabled: false` to skip an evaluator entirely (zero latency cost).
 
 > **Known limitation — `prompt_injection` threshold.** Load testing against real traffic found this evaluator has a sharp, length-correlated false-positive pattern: a short benign message passes cleanly, and the same message extended by a sentence or two can jump to a near-certain block on content that isn't an attack at all. The default `0.80` threshold has not been tuned against this behavior. See [Real-Trace Load Testing](#real-trace-load-testing) for the reproducible evidence before relying on this evaluator's default threshold in production. The [backend benchmark](#guardrail-backend-benchmark) confirms it on public data: at `0.80` it flags 96% of benign prompts in the jailbreak set.
+
+### Input limits and failure policy
+
+A check that errors or times out fails open, so input that makes a check fail is
+input that skips it. Three settings close that gap:
+
+```yaml
+performance:
+  max_input_chars: 32000   # total user-message characters screened per request
+
+evaluators:
+  prompt_injection:
+    on_error: block        # allow (default) | block — fail closed if this check can't answer
+```
+
+- **Every user message is screened.** The whole history is forwarded to the LLM, so
+  every user-role message is checked, not only the latest. Each message is cached on
+  its own text, so in a normal chat the earlier turns are cache hits.
+- **Long text is scored in windows.** Checks whose models only see part of the text
+  split long input into overlapping windows and take the highest score. Measured
+  before this, an attack placed after enough filler was missed by every backend:
+  - DeBERTa errored.
+  - Jev rejected the request as too long.
+  - The LLM judge scored the injection 0.01.
+  - Detoxify silently truncated the text and scored the insult 0.0.
+
+  Window sizes are 2,000 characters for the injection model, 500 for Detoxify, and
+  `guardrails.<backend>.max_chars_per_request` for remote backends (60k Jev, 20k LLM
+  judge).
+- **Input too large to screen is blocked.** Above `max_input_chars` the request gets a
+  `400 input_too_large` rather than passing unscreened; windowed local injection
+  screening takes about 2s at 32k characters, close to the 3s evaluator timeout. This
+  is a behaviour change: larger requests used to pass through. Raise the limit if you
+  use a remote backend, or set `0` to disable it. Shadow mode logs but never blocks.
+- **`on_error: block`** turns an errored or timed-out input check into a block
+  (`metadata.blocked_on_error`).
 
 ### Shadow mode
 
