@@ -42,6 +42,24 @@ llm_backend:
     timeout_seconds: 60
     # API key: set GEMINI_API_KEY in .env
 
+# ─── Guardrail Backend ───────────────────────────────────────────────────────
+# Who answers the safety checks (prompt_injection, pii, toxicity):
+#   local — the per-check local models configured under `evaluators` (default)
+#   llm   — an LLM judge returning P(yes) via structured output
+#   jev   — TypeSafe Jev (System One): typed Noul questions, calibrated P(yes)
+# Every other evaluator (relevance, hallucination, ...) always runs locally.
+# Thresholds under `evaluators` apply to every backend's P(yes) — they were
+# tuned for the local models; re-validate them on your own data before
+# switching. pii with action: redact always stays local (needs entity spans).
+guardrails:
+  backend: local
+
+  llm:
+    model: claude-haiku-4-5       # API key: ANTHROPIC_API_KEY in .env
+    timeout_seconds: 10
+    input_usd_per_mtok: 1.00      # cost accounting only
+    output_usd_per_mtok: 5.00
+
 # ─── Evaluator Chain ─────────────────────────────────────────────────────────
 # Each evaluator has: enabled, threshold, and optionally evaluator-specific fields.
 # threshold: score above which a flag is raised (and request blocked for input evaluators)

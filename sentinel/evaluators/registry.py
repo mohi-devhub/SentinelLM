@@ -64,13 +64,33 @@ def _prewarm_imports() -> None:
         pass
 
 
+def resolve_classes(config: dict) -> dict[str, type[BaseEvaluator]]:
+    """EVALUATOR_REGISTRY with the configured guardrails.backend swapped in.
+
+    Remote backends replace only the checks they implement. PII in redact mode
+    stays local whatever the backend: only Presidio returns entity spans, and a
+    backend that can only say "PII present" would silently skip redaction.
+    """
+    backend: str = config.get("guardrails", {}).get("backend", "local")
+    if backend == "local":
+        return dict(EVALUATOR_REGISTRY)
+
+    from sentinel.evaluators.backends import backend_classes  # noqa: PLC0415
+
+    overrides = backend_classes(backend)
+    if config.get("evaluators", {}).get("pii", {}).get("action", "block") == "redact":
+        logger.warning("pii action=redact needs entity spans; keeping local pii evaluator")
+        overrides.pop("pii", None)
+    return {**EVALUATOR_REGISTRY, **overrides}
+
+
 def load_evaluators(config: dict) -> list[BaseEvaluator]:
     """Instantiate all enabled evaluators in parallel, return in registry order."""
     evaluator_cfg: dict = config.get("evaluators", {})
 
     enabled: list[tuple[str, type[BaseEvaluator]]] = [
         (name, cls)
-        for name, cls in EVALUATOR_REGISTRY.items()
+        for name, cls in resolve_classes(config).items()
         if evaluator_cfg.get(name, {}).get("enabled", False)
     ]
 
