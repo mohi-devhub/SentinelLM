@@ -1,7 +1,7 @@
 # ── Web framework ─────────────────────────────────────────────────────────────
 fastapi==0.115.0
 uvicorn[standard]==0.30.6
-pydantic==2.8.2
+pydantic==2.12.5                  # typesafe-sdk (Jev backend) needs >=2.12
 pydantic-settings==2.4.0
 python-dotenv==1.0.1
 
