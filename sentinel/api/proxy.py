@@ -15,6 +15,7 @@ from pydantic import BaseModel
 
 from sentinel.api.rate_limit import enforce_rate_limit
 from sentinel.cache.client import cache_key as build_cache_key
+from sentinel.cache.client import scoring_fingerprint
 from sentinel.chain.aggregator import SentinelResult, assemble_result, build_request_record
 from sentinel.chain.runner import run_input_chain, run_output_chain
 from sentinel.evaluators.base import EvalPayload
@@ -188,7 +189,10 @@ async def chat_completions(
     if cache_config.get("enabled", False):
         config_version = str(config.get("app", {}).get("config_version", "1"))
         input_cache_key = build_cache_key(
-            input_text, config_version, str(http_request.state.tenant_id)
+            input_text,
+            config_version,
+            str(http_request.state.tenant_id),
+            scoring_fingerprint(config),
         )
 
     input_results, blocked_by = await run_input_chain(

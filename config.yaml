@@ -2,8 +2,9 @@
 app:
   name: SentinelLM
   version: "1.0"
-  config_version: "1"        # increment when evaluator config changes
-                              # (used to invalidate Redis cache keys)
+  config_version: "1"        # cache keys already change automatically with the
+                              # evaluators/guardrails config; increment only when a
+                              # code change alters scores (e.g. a reworded question)
   log_level: INFO             # DEBUG | INFO | WARNING | ERROR
   shadow_mode: false          # if true: log scores but never block requests
                               # useful for threshold tuning before going live
