@@ -20,7 +20,7 @@ jobs:
           cache: pip
 
       - name: Install lint dependencies
-        run: pip install -r requirements-lint.txt ruff mypy types-pyyaml types-redis
+        run: pip install -r requirements-lint.txt ruff==0.16.9 mypy types-pyyaml types-redis
 
       - name: Run ruff (lint + import sort)
         run: ruff check sentinel tests
@@ -77,8 +77,11 @@ jobs:
       - name: Install dependencies
         run: pip install -r requirements-dev.txt
 
-      - name: Download spaCy model (matches evaluators.pii.spacy_model)
-        run: python -m spacy download en_core_web_sm
+      - name: Download spaCy model (matches tests/test_config.yaml's pii.spacy_model)
+        # Direct wheel URL, as in docker/Dockerfile.api: `spacy download` looks the
+        # model version up in spaCy's compatibility table, which has no entry for the
+        # pinned (since-yanked) spacy 3.7.6, so it built an empty-version URL → 404.
+        run: pip install "https://github.com/explosion/spacy-models/releases/download/en_core_web_sm-3.7.1/en_core_web_sm-3.7.1-py3-none-any.whl"
 
       - name: Apply DB schema
         run: |
