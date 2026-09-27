@@ -61,6 +61,8 @@ guardrails:
     input_usd_per_mtok: 1.00      # cost accounting only
     output_usd_per_mtok: 5.00
     fallback: open                # open | local — on error: fail open, or ask the local model
+    # thresholds:                 # per-check override of evaluators.<check>.threshold
+    #   prompt_injection: 0.5     # (those were tuned for the local models)
 
   jev:
     model: jev-latest             # API key: JEV_KEY in .env
@@ -68,6 +70,8 @@ guardrails:
     max_retries: 1
     input_usd_per_mtok: 0.042     # cost accounting only; output tokens are free
     fallback: open                # open | local
+    # thresholds:                 # per-check override of evaluators.<check>.threshold
+    #   prompt_injection: 0.5
 
 # ─── Evaluator Chain ─────────────────────────────────────────────────────────
 # Each evaluator has: enabled, threshold, and optionally evaluator-specific fields.

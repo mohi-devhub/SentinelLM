@@ -90,6 +90,16 @@ class RemoteCheckEvaluator(BaseEvaluator):
     def check(self) -> Check:
         return CHECKS[self.name]
 
+    def threshold(self) -> float:
+        """guardrails.<backend>.thresholds.<check>, else evaluators.<check>.threshold.
+
+        Each backend's P(yes) has its own calibration, so a threshold tuned for
+        the local models rarely suits it (see benchmarks/REPORT.md). A local
+        fallback answer is judged against this same threshold.
+        """
+        override = self.backend_config.get("thresholds", {}).get(self.name)
+        return float(override) if override is not None else super().threshold()
+
     async def _run_inference(self, payload: EvalPayload) -> tuple[float, dict | None]:
         text = payload.input_text if self.runs_on == "input" else payload.output_text
         try:

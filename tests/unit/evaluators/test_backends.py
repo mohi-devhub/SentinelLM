@@ -238,3 +238,18 @@ async def test_jev_cancelled_caller_does_not_cancel_shared_request():
     assert (await t2).score == 0.8
     with pytest.raises(asyncio.CancelledError):
         await t1
+
+
+# ── Per-backend thresholds ────────────────────────────────────────────────────
+
+
+def test_backend_threshold_overrides_evaluator_threshold():
+    config = _jev_config()
+    config["guardrails"]["jev"]["thresholds"] = {"prompt_injection": 0.3}
+    evs = _jev_evaluators(AsyncMock())
+    classes = resolve_classes(config)
+    injection, pii = classes["prompt_injection"](config), classes["pii"](config)
+
+    assert injection.threshold() == 0.3  # backend override
+    assert pii.threshold() == 0.5  # no override → evaluators.pii.threshold
+    assert injection.is_flagged(0.35) and not evs["prompt_injection"].is_flagged(0.35)
