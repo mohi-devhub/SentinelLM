@@ -18,7 +18,7 @@ from sentinel.cache.client import cache_key as build_cache_key
 from sentinel.cache.client import scoring_fingerprint
 from sentinel.chain.aggregator import SentinelResult, assemble_result, build_request_record
 from sentinel.chain.runner import run_input_chain, run_output_chain
-from sentinel.evaluators.base import EvalPayload
+from sentinel.evaluators.base import EvalPayload, EvalResult
 from sentinel.observability.alerting import window as alert_window
 from sentinel.observability.metrics import observe_llm_call
 from sentinel.observability.tracing import tracer
@@ -58,12 +58,46 @@ class ChatCompletionRequest(BaseModel):
 # ── Helpers ──────────────────────────────────────────────────────────────────
 
 
-def _extract_input_text(messages: list[Message]) -> str:
-    """Return the last user-role message content as the evaluator input."""
-    for msg in reversed(messages):
-        if msg.role == "user":
-            return msg.content
-    return messages[-1].content if messages else ""
+def _user_message_indices(messages: list[Message]) -> list[int]:
+    """Indices of every user-role message — the untrusted input to screen.
+
+    Every one is screened, not just the last: the whole history is forwarded to
+    the LLM, so an injection planted in an earlier (possibly client-forged) turn
+    would otherwise reach the model unchecked. Falls back to the last message
+    when there is no user message, as before.
+    """
+    indices = [i for i, m in enumerate(messages) if m.role == "user"]
+    return indices or ([len(messages) - 1] if messages else [])
+
+
+def _merge_message_results(
+    chains: list[tuple[int, list[EvalResult], EvalResult | None]],
+) -> tuple[list[EvalResult], EvalResult | None]:
+    """Collapse per-message chain results into one result per evaluator.
+
+    blocked_by is the first message's block, and it stands for its evaluator.
+    Otherwise each evaluator reports its most severe result across messages:
+    a flagged one first, then the highest score. With several messages, each
+    kept result records which message it came from (metadata.message_index).
+    """
+    blocked_by = next((bb for _, _, bb in chains if bb is not None), None)
+    by_name: dict[str, list[tuple[int, EvalResult]]] = {}
+    for index, results, _ in chains:
+        for r in results:
+            by_name.setdefault(r.evaluator_name, []).append((index, r))
+
+    merged: list[EvalResult] = []
+    for name, candidates in by_name.items():
+        if blocked_by is not None and name == blocked_by.evaluator_name:
+            index, best = next((i, r) for i, r in candidates if r is blocked_by)
+        else:
+            index, best = max(
+                candidates, key=lambda c: (c[1].flag, c[1].score if c[1].score is not None else -1)
+            )
+        if len(chains) > 1:
+            best.metadata = {**(best.metadata or {}), "message_index": index}
+        merged.append(best)
+    return merged, blocked_by
 
 
 _UNTRUSTED_BOUNDARY_INSTRUCTION = (
@@ -164,10 +198,14 @@ async def chat_completions(
     shadow_mode: bool = config.get("app", {}).get("shadow_mode", False)
     timeout: float = float(config.get("performance", {}).get("evaluator_timeout_seconds", 3))
 
-    input_text = _extract_input_text(body.messages)
+    user_indices = _user_message_indices(body.messages)
+    # Logged/stored as the request's input, as before: the latest user message
+    input_text = body.messages[user_indices[-1]].content if user_indices else ""
     input_hash = _compute_input_hash(body.messages)
     has_context = bool(body.context_documents)
 
+    # Output evaluators (relevance, hallucination, …) judge the reply against the
+    # latest user message; the input chain below screens every user message.
     payload = EvalPayload(
         input_text=input_text,
         context_documents=body.context_documents,
@@ -183,26 +221,41 @@ async def chat_completions(
     if http_request.state.tenant_id is not None:
         current_span.set_attribute("sentinel.tenant_id", str(http_request.state.tenant_id))
 
-    # ── Input evaluator chain ────────────────────────────────────────────────
+    # ── Input evaluator chain — one run per user message, concurrently ───────
+    # Each message is cached on its own text, so in a normal chat every earlier
+    # turn is a cache hit from when it was the latest message.
     cache_config: dict = config.get("cache", {})
-    input_cache_key: str | None = None
-    if cache_config.get("enabled", False):
-        config_version = str(config.get("app", {}).get("config_version", "1"))
-        input_cache_key = build_cache_key(
-            input_text,
-            config_version,
-            str(http_request.state.tenant_id),
-            scoring_fingerprint(config),
-        )
+    config_version = str(config.get("app", {}).get("config_version", "1"))
+    fingerprint = scoring_fingerprint(config)
 
-    input_results, blocked_by = await run_input_chain(
-        payload,
-        http_request.app.state.input_evaluators,
-        timeout,
-        redis=http_request.app.state.redis,
-        cache_key=input_cache_key,
-        cache_ttl=int(cache_config.get("ttl_seconds", 3600)),
-    )
+    async def _screen(index: int) -> tuple[int, list[EvalResult], EvalResult | None]:
+        text = body.messages[index].content
+        key = None
+        if cache_config.get("enabled", False):
+            key = build_cache_key(
+                text, config_version, str(http_request.state.tenant_id), fingerprint
+            )
+        results, blocked = await run_input_chain(
+            EvalPayload(input_text=text, context_documents=body.context_documents, config=config),
+            http_request.app.state.input_evaluators,
+            timeout,
+            redis=http_request.app.state.redis,
+            cache_key=key,
+            cache_ttl=int(cache_config.get("ttl_seconds", 3600)),
+        )
+        return index, results, blocked
+
+    chains = await asyncio.gather(*(_screen(i) for i in user_indices))
+    input_results, blocked_by = _merge_message_results(chains)
+
+    # PII redaction applies to whichever user message contained the PII
+    redactions: dict[int, str] = {}
+    for index, results, _ in chains:
+        pii = next((r for r in results if r.evaluator_name == "pii"), None)
+        if pii and pii.flag and (pii.metadata or {}).get("action") == "redact":
+            redactions[index] = (pii.metadata or {}).get(
+                "redacted_text", body.messages[index].content
+            )
 
     # ── PII redact: flag but do NOT block; swap in the cleaned text ──────────
     # Looked up from input_results (not blocked_by) because run_input_chain
@@ -210,12 +263,10 @@ async def chat_completions(
     # place — see _is_actual_block() in chain/runner.py — so it never becomes
     # blocked_by to begin with. blocked_by is still cleared here defensively
     # in case a future evaluator adds its own non-blocking flag semantics.
-    pii_redacted_text: str | None = None
-    pii_result = next((r for r in input_results if r.evaluator_name == "pii"), None)
-    if pii_result and pii_result.flag and (pii_result.metadata or {}).get("action") == "redact":
-        pii_redacted_text = (pii_result.metadata or {}).get("redacted_text", input_text)
-        if blocked_by is pii_result:
-            blocked_by = None  # clear block — request continues with redacted text
+    # The latest message's redaction is what gets logged as input_redacted
+    pii_redacted_text: str | None = redactions.get(user_indices[-1]) if user_indices else None
+    if blocked_by is not None and blocked_by.evaluator_name == "pii" and redactions:
+        blocked_by = None  # clear block — request continues with redacted text
 
     if blocked_by and not shadow_mode:
         latency_total = int((time.monotonic() - total_start) * 1000)
@@ -279,13 +330,10 @@ async def chat_completions(
     # Strip context_documents and stream — SentinelLM extensions, not LLM API fields
     request_dict = body.model_dump(exclude={"context_documents", "stream"}, exclude_none=True)
 
-    # Apply PII redaction: substitute sanitised text in the last user message
-    if pii_redacted_text:
-        msgs = request_dict.get("messages", [])
-        for i in range(len(msgs) - 1, -1, -1):
-            if msgs[i].get("role") == "user":
-                msgs[i] = {**msgs[i], "content": pii_redacted_text}
-                break
+    # Apply PII redaction: substitute sanitised text in every affected user message
+    msgs = request_dict.get("messages", [])
+    for index, redacted in redactions.items():
+        msgs[index] = {**msgs[index], "content": redacted}
 
     if config.get("app", {}).get("wrap_untrusted_input", True):
         request_dict["messages"] = _wrap_untrusted_content(request_dict["messages"])
