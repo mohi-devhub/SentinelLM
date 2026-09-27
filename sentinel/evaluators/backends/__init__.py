@@ -63,6 +63,13 @@ CHECKS: dict[str, Check] = {
 }
 
 
+# Characters per request before a check's text is split into windows
+# (guardrails.<backend>.max_chars_per_request overrides). Jev rejects state over
+# 32k tokens; the LLM judge (Haiku) missed an injection at the end of 100k chars
+# but caught it at 30k. Both measured — see benchmarks/REPORT.md.
+_DEFAULT_MAX_CHARS = {"jev": 60_000, "llm": 20_000}
+
+
 class RemoteCheckEvaluator(BaseEvaluator):
     """Base for remote backends: one CHECKS question → P(yes) as the score.
 
@@ -91,6 +98,12 @@ class RemoteCheckEvaluator(BaseEvaluator):
     @property
     def check(self) -> Check:
         return CHECKS[self.name]
+
+    @property
+    def max_chunk_chars(self) -> int | None:  # type: ignore[override]
+        return int(
+            self.backend_config.get("max_chars_per_request", _DEFAULT_MAX_CHARS[self.backend])
+        )
 
     def threshold(self) -> float:
         """guardrails.<backend>.thresholds.<check>, else evaluators.<check>.threshold.

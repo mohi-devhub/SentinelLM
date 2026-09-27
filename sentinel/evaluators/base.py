@@ -5,7 +5,7 @@ import time
 from abc import ABC, abstractmethod
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, Literal, TypeVar
 
 T = TypeVar("T")
@@ -119,6 +119,16 @@ class BaseEvaluator(ABC):
     # EvalResult.confidence. Local models leave it False (unchanged output).
     probabilistic: bool = False
 
+    # Text longer than this is split into overlapping windows, each scored, and
+    # the highest-scoring window is the result. For models that only see a
+    # bounded window (512-token classifiers silently truncate, or run out of
+    # memory) or that lose a short attack in long text. Without it, padding an
+    # attack with filler makes the check error (fail-open) or miss it. Applied
+    # only to risk evaluators (flag_direction "above"), where max is the right
+    # aggregate. None = never split.
+    max_chunk_chars: int | None = None
+    chunk_overlap_chars: int = 200
+
     # ── Initialization ───────────────────────────────────────────────────────
 
     def __init__(self, config: dict) -> None:
@@ -180,7 +190,7 @@ class BaseEvaluator(ABC):
                     metadata={"skipped": "no context_documents"},
                 )
 
-            score, metadata = await self._run_inference(payload)
+            score, metadata = await self._windowed_inference(payload)
             latency_ms = int((time.monotonic() - start) * 1000)
 
             return EvalResult(
@@ -201,6 +211,22 @@ class BaseEvaluator(ABC):
                 latency_ms=latency_ms,
                 error=str(e),
             )
+
+    async def _windowed_inference(self, payload: EvalPayload) -> tuple[float, dict | None]:
+        """_run_inference, over windows of the text when it exceeds max_chunk_chars."""
+        field_name = "input_text" if self.runs_on == "input" else "output_text"
+        text: str = getattr(payload, field_name) or ""
+        size = self.max_chunk_chars
+        if not size or self.flag_direction != "above" or len(text) <= size:
+            return await self._run_inference(payload)
+
+        step = size - self.chunk_overlap_chars
+        windows = [text[i : i + size] for i in range(0, len(text) - self.chunk_overlap_chars, step)]
+        scored = await asyncio.gather(
+            *(self._run_inference(replace(payload, **{field_name: w})) for w in windows)
+        )
+        score, metadata = max(scored, key=lambda sm: sm[0])
+        return score, {**(metadata or {}), "chunks": len(windows)}
 
     def threshold(self) -> float:
         """Return the configured threshold for this evaluator."""

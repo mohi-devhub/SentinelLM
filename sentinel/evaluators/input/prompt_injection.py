@@ -46,6 +46,10 @@ class PromptInjectionEvaluator(BaseEvaluator):
     name = "prompt_injection"
     runs_on = "input"
     flag_direction = "above"
+    # The model sees ~512 tokens. Unsplit, a 30k-char input takes >30s (fails
+    # open on the chain timeout) and ~200k chars exhausts GPU memory — either
+    # way a padded attack passes unscored. ~2k chars ≈ 500 tokens per window.
+    max_chunk_chars = 2000
 
     def _load_model(self) -> None:
         from transformers import pipeline  # noqa: PLC0415

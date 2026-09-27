@@ -14,6 +14,12 @@ class ToxicityEvaluator(BaseEvaluator):
 
     name = "toxicity"
     runs_on = "output"
+    # Detoxify silently truncates long text: an insult after ~2k chars of
+    # filler scored 0.0. Small windows keep a short insult dominant in its
+    # window — measured: 2k-char windows scored a padded insult 0.44–0.97
+    # depending on alignment, 500-char windows 0.94–0.97.
+    max_chunk_chars = 500
+    chunk_overlap_chars = 100
     flag_direction = "above"
 
     def _load_model(self) -> None:

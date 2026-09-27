@@ -104,6 +104,11 @@ class CascadeEvaluator(RemoteCheckEvaluator):
             "cost_usd": meta["cost_usd"] + second_meta.get("cost_usd", 0.0),
         }
 
+    @property
+    def max_chunk_chars(self) -> int | None:  # type: ignore[override]
+        """Both stages see the same window, so split for the stricter one."""
+        return min(self._first.max_chunk_chars, self._second.max_chunk_chars)
+
     def threshold(self) -> float:
         """The first stage's threshold — what decides the ~90% of checks it answers.
 
