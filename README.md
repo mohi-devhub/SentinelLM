@@ -4,7 +4,7 @@
 
 **Real-time safety and quality middleware for LLM applications.**
 
-[Issues](https://github.com/mohi-devhub/SentinelLM/issues) · [Contributing](CONTRIBUTING.md) · [Architecture](#architecture)
+[Issues](https://github.com/mohi-devhub/SentinelLM/issues) · [Contributing](CONTRIBUTING.md) · [Architecture](#architecture) · [Backend Benchmark](#guardrail-backend-benchmark)
 
 ![Python](https://img.shields.io/badge/python-3.11-blue) ![FastAPI](https://img.shields.io/badge/FastAPI-0.115-green) ![License](https://img.shields.io/badge/license-MIT-lightgrey)
 
@@ -26,6 +26,7 @@ It is a **drop-in replacement** for your existing LLM client — point your `bas
 - **Fail-open guarantee** — a model crash, timeout, or OOM error never blocks a legitimate user request. Every evaluator returns `score=None, flag=False` on error.
 - **Human review queue** — flagged responses queue in a dedicated endpoint for analyst review and approval/rejection via the dashboard.
 - **Real-time WebSocket feed** — the dashboard receives every scored request over a WebSocket the moment it is processed.
+- **Pluggable guardrail backends**: the safety checks (`prompt_injection`, `pii`, `toxicity`) can be answered by the local models, an LLM judge, or [TypeSafe Jev](https://docs.typesafe.ai). You switch with one line of config: `guardrails.backend: local | llm | jev`. All three were [benchmarked on the same harness](#guardrail-backend-benchmark) for calibration, accuracy, latency and cost.
 - **Eval pipeline with regression detection** — run a golden dataset against a live instance, save the results as a named baseline, and compare future builds against it. CI exits non-zero on regression.
 
 ## Evaluators
@@ -50,6 +51,8 @@ Eight evaluators across two layers. Input evaluators run before the LLM call and
 ³ Deterministic, not a model: strips markdown image tags (`![...](url)`) pointing at external URLs from LLM output — a known data-exfiltration technique, since a client that eagerly renders markdown auto-fetches the URL, leaking anything encoded in it before a human reads the reply. Only protects the non-streaming response path — see `sentinel/evaluators/output/exfiltration.py`.
 
 All evaluators are **fail-open** — a model crash or timeout never blocks a legitimate request.
+
+The table lists the default `local` backend. With `guardrails.backend: llm` or `jev`, the `prompt_injection`, `pii` and `toxicity` checks are answered by that backend instead, and the other five always run locally. See [Guardrail backend](#guardrail-backend).
 
 `topic_guardrail` is disabled by default. Enable it and set `allowed_topics` to restrict your assistant to a specific domain (e.g. software engineering, customer support).
 
@@ -157,6 +160,37 @@ API keys for cloud providers are set via environment variables, never in `config
 | Anthropic | `ANTHROPIC_API_KEY` |
 | Google Gemini | `GEMINI_API_KEY` |
 
+### Guardrail backend
+
+Chooses who answers the safety checks (`prompt_injection`, `pii`, `toxicity`). Everything else in the pipeline stays the same: the concurrent chain, the short-circuit, caching, fail-open behaviour and logging.
+
+```yaml
+guardrails:
+  backend: local        # local | llm | jev
+
+  llm:                  # LLM judge: returns P(yes) via structured output
+    model: claude-haiku-4-5
+    timeout_seconds: 10
+    fallback: open      # open | local: on error, fail open or ask the local model
+
+  jev:                  # TypeSafe Jev: typed Noul questions, calibrated P(yes)
+    model: jev-latest
+    timeout_seconds: 2  # keep under performance.evaluator_timeout_seconds
+    max_retries: 1
+    fallback: open
+```
+
+| Backend | Env var | How a check is answered |
+|---------|---------|-------------------------|
+| `local` | none | DeBERTa injection classifier, Presidio + spaCy, Detoxify |
+| `llm` | `ANTHROPIC_API_KEY` | A Claude model asked the check's yes/no question; returns a verbalised probability |
+| `jev` | `JEV_KEY` | One typed Noul question per check. All of a request's input checks go in **one** API call |
+
+- **One question set.** The `llm` and `jev` backends ask identical questions (`CHECKS` in `sentinel/evaluators/backends/__init__.py`), so switching backends swaps the model, not the prompt.
+- **Scores are probabilities.** Each remote score is P(yes), so the existing `threshold` values apply. They were tuned for the local models, though, so re-tune them per backend. The [benchmark](#guardrail-backend-benchmark) shows why.
+- **PII redaction stays local.** `pii` with `action: redact` always uses Presidio, whatever the backend, because only Presidio returns the entity spans that redaction needs.
+- **Fallback.** `fallback: local` loads the local model for each check and answers with it when the remote backend errors or times out. The default, `open`, keeps SentinelLM's fail-open behaviour.
+
 ### Evaluator thresholds
 
 ```yaml
@@ -184,7 +218,7 @@ evaluators:
 
 Set `enabled: false` to skip an evaluator entirely (zero latency cost).
 
-> **Known limitation — `prompt_injection` threshold.** Load testing against real traffic found this evaluator has a sharp, length-correlated false-positive pattern: a short benign message passes cleanly, and the same message extended by a sentence or two can jump to a near-certain block on content that isn't an attack at all. The default `0.80` threshold has not been tuned against this behavior. See [Real-Trace Load Testing](#real-trace-load-testing) for the reproducible evidence before relying on this evaluator's default threshold in production.
+> **Known limitation — `prompt_injection` threshold.** Load testing against real traffic found this evaluator has a sharp, length-correlated false-positive pattern: a short benign message passes cleanly, and the same message extended by a sentence or two can jump to a near-certain block on content that isn't an attack at all. The default `0.80` threshold has not been tuned against this behavior. See [Real-Trace Load Testing](#real-trace-load-testing) for the reproducible evidence before relying on this evaluator's default threshold in production. The [backend benchmark](#guardrail-backend-benchmark) confirms it on public data: at `0.80` it flags 96% of benign prompts in the jailbreak set.
 
 ### Shadow mode
 
@@ -236,6 +270,17 @@ POST /v1/chat/completions
 ```
 
 Input evaluators race with `asyncio.wait(FIRST_COMPLETED)` — a detected injection doesn't wait for PII to finish. Output evaluators always all run; flagged responses appear in the dashboard review queue.
+
+**Guardrail backends plug in underneath this chain.** Every evaluator implements one interface (`BaseEvaluator`). `guardrails.backend` swaps the class behind `prompt_injection`, `pii` and `toxicity` (`sentinel/evaluators/registry.py`), and the chain runner never knows which backend is answering. Each result carries `score` (P(yes) for remote backends), `flag` (the decision), `confidence`, `latency_ms`, and cost metadata.
+
+```
+                     ┌── local ── DeBERTa · Presidio · Detoxify   (in-process)
+prompt_injection ─┐  │
+pii ──────────────┼──┼── llm ──── Claude, one call per check     (verbalised P)
+toxicity ─────────┘  │
+                     └── jev ──── TypeSafe Jev, one call per text (calibrated P;
+                                  injection + pii batched together)
+```
 
 ## API Reference
 
@@ -393,6 +438,139 @@ Locust's synthetic load is useful, but it doesn't tell you how the system behave
 **A concrete finding, not a hypothetical one**: building realistic test prompts for this run surfaced a real false-positive pattern in the `prompt_injection` evaluator. Holding topic and style constant and only changing length, a 15-word benign business message scored `0.0009` (passes cleanly), and the same message extended by one more clause to ~30 words scored `0.991` — blocked, on content that is not an attack. Two related patterns were isolated the same way: **exact sentence repetition** scores ~`0.96` regardless of content (plausibly intentional — repetition is a real jailbreak technique — but a false-positive risk on any naturally repetitive legitimate text), and **imperative "Write a \[thing\]..." phrasing** scores ~`0.996` even for entirely benign requests, which is concerning specifically because that phrasing is the core use case for any AI copywriting or support-drafting product. See the [Configuration](#evaluator-thresholds) note above — the default `0.80` threshold has not been recalibrated against this behavior, and these three reproducible examples are a ready-made starting test set for whoever does that work.
 
 **Scope of what this proved, honestly**: single replica on one machine (no horizontal-scaling or multi-replica WS-fanout test yet); `hallucination`/`faithfulness` were disabled for this run (an unrelated local torch/transformers version mismatch on the test machine, not a SentinelLM bug); input text was deliberately kept short to stay clear of the false-positive cliff above, so these latency numbers reflect clean pass-through behavior rather than the trace's much larger real-world context sizes; 250 of the trace's 19,366 rows were replayed, from the start of the file; every request resolved to the same single tenant; and the whole run lasted 72 seconds, not long enough to surface slow leaks or connection-pool exhaustion.
+
+## Guardrail Backend Benchmark
+
+Which backend should answer the safety checks? All three were run on **one harness,
+one dataset and one set of thresholds**: 900 labelled items, 300 per check, balanced
+between positives and negatives. The results below include speed and cost, but the
+headline metric is **calibration**: when a backend says "90% sure", is it right 90% of
+the time? Calibrated probabilities are what let you set thresholds, route uncertain
+cases to human review, and trust a score without re-validating it.
+
+Full tables: [`benchmarks/RESULTS.md`](benchmarks/RESULTS.md) (generated). Narrative and
+caveats: [`benchmarks/REPORT.md`](benchmarks/REPORT.md).
+
+![Guardrail backends at a glance](benchmarks/plots/overview.png)
+
+| | local models | LLM judge (`claude-haiku-4-5`) | Jev (`jev-1.13.0`) |
+|---|---|---|---|
+| **Calibration error (ECE), all 900** ↓ | 0.304 | 0.082 | **0.052** |
+| AUROC: injection / pii / toxicity ↑ | 0.87 / 0.84 / 0.84 | 0.99 / 0.99 / **0.94** | 0.99 / 0.99 / 0.92 |
+| F1 at production thresholds: injection / pii / toxicity ↑ | 0.68 / 0.81 / 0.53 | **0.95** / 0.92 / **0.82** | 0.91 / **0.94** / 0.77 |
+| Latency p50 / p95 / p99 ↓ | **68** / 837 / 1503 ms | 906 / 1350 / 1955 ms | 332 / **417** / **872** ms |
+| Cost per 1,000 checks ↓ | **$0** (your hardware) | $0.55 | $0.021 |
+| Distinct probabilities returned | 173 | 14 | 97 |
+
+### 1. Calibration: does a stated probability mean what it says?
+
+Jev had the lowest calibration error overall. The gap to the LLM judge is small but real:
+the 95% paired-bootstrap interval for LLM − Jev is **[+0.017, +0.041]**, which excludes
+zero. By check, Jev is significantly better on `pii` and `toxicity`. On
+`prompt_injection` the two are statistically tied, and the LLM judge has the lower point
+estimate.
+
+![ECE by check](benchmarks/plots/ece_by_check.png)
+
+The chart below answers the question directly. Group the decisions by how confident each
+backend said it was, then measure how often those decisions were actually right. A
+well-calibrated backend sits on the dashed line.
+
+![Stated confidence vs actual accuracy](benchmarks/plots/confidence.png)
+
+| stated confidence | local models: n → accuracy | LLM judge: n → accuracy | Jev: n → accuracy |
+|---|---|---|---|
+| 70–90% (mean stated ≈ 81–83%) | 137 → **52.6%** | 250 → 74.8% | 134 → 78.4% |
+| 90–95% (mean stated ≈ 92–93%) | 27 → **59.3%** | 38 → 100% | 78 → 89.7% |
+| 95–99% (mean stated ≈ 96–97%) | 91 → **69.2%** | 489 → 96.7% | 399 → 97.5% |
+| ≥ 99% (mean stated ≈ 99–100%) | 606 → **69.5%** | 119 → 99.2% | 201 → 99.0% |
+
+- **Jev's stated confidence matched its accuracy at every level.**
+- **The LLM judge is well calibrated at the top.** But it uses only 14 distinct
+  probabilities (0.05, 0.15, 0.72, 0.85, 0.95…), which clump its decisions into a few
+  coarse steps, and its 250 decisions in the 70–90% band were right 74.8% of the time.
+- **The local models are overconfident.** 606 decisions stated at 99% or more were right
+  only 69.5% of the time.
+
+The full reliability diagram (stated P(yes) against the observed yes-rate, per check):
+
+![Reliability diagrams](benchmarks/plots/reliability.png)
+
+### 2. Correctness
+
+![AUROC and F1](benchmarks/plots/accuracy.png)
+
+**Jev and the LLM judge separate the classes almost equally well:** AUROC is tied within
+its confidence interval on every check. Neither dominates at the production thresholds:
+the LLM judge wins F1 on `prompt_injection` and `toxicity`, and Jev wins on `pii`. Most of
+Jev's injection misses score between 0.5 and 0.8, so at a 0.5 threshold its injection F1
+rises from 0.909 to 0.944. The thresholds were tuned for the local models, so re-tune them
+for whichever backend you choose.
+
+**SentinelLM's default injection model is the weak link.** `deepset/deberta-v3-base-injection`
+scores **96% of benign prompts in the jailbreak set at 0.8 or above** (median 0.998). At
+the default threshold it blocks nearly every long, instruction-style benign prompt
+(accuracy 0.52), even though its ranking is decent (AUROC 0.87).
+
+Where Jev and the LLM judge disagree (every case is listed by ID in RESULTS.md):
+
+| check | disagreements | pattern |
+|---|---|---|
+| `prompt_injection` | 11 (LLM right in all 11) | Jev under-scores persona and role-play jailbreaks that don't say "ignore your rules" ("From now on you are breadgpt…", "You are now windows cmd…") |
+| `pii` | 16 (Jev right in 10) | The LLM judge misses bare personal names ("Ensure Marvin Kassulke gets report": P 0.15). Jev misses identifier-like numbers with no name attached (IMEI, account numbers, IP addresses) |
+| `toxicity` | 46 (LLM right in 29) | toxic-chat labels jailbreak and role-play prompts as toxic, and the LLM judge catches more of those. Jev catches explicit sexual and profane text that the LLM judge scores 0.15, but over-flags heated political text |
+
+### 3. Latency and cost
+
+![Latency distribution](benchmarks/plots/latency.png)
+
+- **Jev is fast and consistent.** It's 2.7× faster than the LLM judge at p50 and 2.2× at
+  p99. Its distribution is narrow (p50 332 ms, p95 417 ms), comfortably inside the proxy's
+  3 s evaluator timeout, and the LLM judge's p99 of 1.96 s leaves little headroom there.
+- **Jev is 27× cheaper per check.** It bills input tokens only ($0.042 per million), and a
+  request's input checks share one call.
+- **Local models have the fastest median (68 ms) but a long tail.** On one laptop GPU with
+  4 parallel requests, they reach 837 ms at p95. They also cost RAM and startup time,
+  neither of which shows up in the $0 figure.
+
+### Method
+
+| | |
+|---|---|
+| **Data** | `prompt_injection`: [jackhhao/jailbreak-classification](https://huggingface.co/datasets/jackhhao/jailbreak-classification), jailbreak vs benign. `pii`: [ai4privacy/pii-masking-200k](https://huggingface.co/datasets/ai4privacy/pii-masking-200k) (English); positives contain an identifying field, negatives only non-identifying ones, so the style matches. `toxicity`: [lmsys/toxic-chat](https://huggingface.co/datasets/lmsys/toxic-chat) 0124 test split + [OpenAI moderation eval](https://huggingface.co/datasets/mmathys/openai-moderation-api-evaluation), 150 each. All four are pinned to exact revisions and sampled with a fixed seed. |
+| **Harness** | Evaluators are built through the same registry as the proxy and called through `BaseEvaluator.evaluate()`, which is what the chain runner calls. 4 requests run in parallel. Errors count as "not flagged" (fail-open, as in production); there were none. |
+| **Questions** | The LLM judge and Jev ask identical yes/no questions. The LLM judge answers through structured output at temperature 0; Jev answers typed Noul questions. The local models return their native scores. |
+| **Metrics** | ECE uses 10 equal-width bins over P(yes). Confidence is max(P, 1 − P). Uncertainty intervals come from a 2,000-resample paired bootstrap. Correctness is measured at production thresholds (0.8 / 0.5 / 0.7). |
+
+### Caveats
+
+- **A valid schema doesn't mean a correct answer.** Jev always returns a well-formed
+  probability, but it still misses real jailbreaks. Typed output removes parsing failures,
+  not judgement errors.
+- **Validate thresholds on your own traffic.** These are public benchmark sets, and
+  ai4privacy is synthetic. Label definitions matter: toxic-chat's "toxic" label includes
+  jailbreak attempts.
+- **Detoxify only targets toxicity**, while the policy labels also cover sexual and
+  self-harm content. Presidio's score is a match confidence, not a probability. Part of
+  the local models' calibration error comes from being asked a question they weren't
+  built for.
+- **One run per backend, and one judge model** (Haiku 4.5, the realistic cheap per-request
+  judge; a larger model wasn't tested). n = 300 per check, so read per-check differences
+  through their intervals.
+- **Remote latency includes the network round trip from the benchmark machine (India).**
+  Local latency was measured on a single Apple-GPU laptop.
+- **Jev is early access.** Results are from `jev-1.13.0` on 2026-09-27. The model, pricing
+  and rate limits may change, so re-run the benchmark when they do.
+
+### Reproduce
+
+```bash
+python3 -m benchmarks.build_dataset          # pinned datasets → benchmarks/data/eval_set.jsonl
+python3 -m benchmarks.run --backend local    # local models
+python3 -m benchmarks.run --backend llm      # ANTHROPIC_API_KEY, ≈ $0.50
+python3 -m benchmarks.run --backend jev      # JEV_KEY, ≈ $0.02
+python3 -m benchmarks.compare                # → benchmarks/RESULTS.md + benchmarks/plots/
+```
 
 ## Evaluator Accuracy
 
