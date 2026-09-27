@@ -60,7 +60,7 @@ async def _one(ev: BaseEvaluator, item: dict, config: dict) -> dict:
         "score": score,
         "confidence": confidence,
         # Fail-open, as in production: no score → not flagged
-        "flag": score is not None and ev.is_flagged(score),
+        "flag": score is not None and ev.is_flagged(score, meta),
         "latency_ms": latency,
         "cost_usd": meta.get("cost_usd", 0.0),
         "input_tokens": meta.get("input_tokens"),

@@ -206,8 +206,13 @@ class BaseEvaluator(ABC):
         """Return the configured threshold for this evaluator."""
         return float(self.config.get("threshold", 0.8))
 
-    def is_flagged(self, score: float) -> bool:
-        """Apply threshold logic based on flag_direction."""
+    def is_flagged(self, score: float, metadata: dict | None = None) -> bool:
+        """Apply threshold logic based on flag_direction.
+
+        `metadata` is the result's metadata. Plain evaluators ignore it; an
+        evaluator whose threshold depends on how the score was produced (the
+        cascade backend: whichever stage answered) reads it from there.
+        """
         if self.flag_direction == "above":
             return score >= self.threshold()
         return score <= self.threshold()

@@ -131,7 +131,9 @@ async def run_input_chain(
                 result = EvalResult(
                     evaluator_name=ev.name,
                     score=score,
-                    flag=ev.is_flagged(score) if score is not None else False,
+                    flag=ev.is_flagged(score, entry.get("metadata"))
+                    if score is not None
+                    else False,
                     latency_ms=0,
                     metadata=entry.get("metadata"),
                 )
@@ -174,7 +176,7 @@ async def run_input_chain(
 
                 # Apply threshold logic — evaluators return flag=False; runner sets it
                 if result.score is not None:
-                    result.flag = ev.is_flagged(result.score)
+                    result.flag = ev.is_flagged(result.score, result.metadata)
 
                 observe_evaluator(
                     ev.name, ev.runs_on, result.latency_ms, result.flag, result.error is not None
@@ -220,7 +222,7 @@ async def run_output_chain(
     async def _one(ev: BaseEvaluator) -> EvalResult:
         result = await _run_with_timeout(ev, payload, timeout)
         if result.score is not None:
-            result.flag = ev.is_flagged(result.score)
+            result.flag = ev.is_flagged(result.score, result.metadata)
         observe_evaluator(
             ev.name, ev.runs_on, result.latency_ms, result.flag, result.error is not None
         )

@@ -247,7 +247,8 @@ async def chat_completions(
         ev_threshold = 0.8
         for ev in http_request.app.state.input_evaluators:
             if ev.name == blocked_by.evaluator_name:
-                ev_threshold = ev.threshold()
+                # the cascade records which stage's threshold decided the block
+                ev_threshold = (blocked_by.metadata or {}).get("threshold", ev.threshold())
                 break
 
         return JSONResponse(

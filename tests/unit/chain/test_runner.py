@@ -27,7 +27,9 @@ def _mock_evaluator(
     ev.flag_direction = flag_direction
     ev.threshold.return_value = threshold
     ev.is_flagged.side_effect = (
-        (lambda s: s >= threshold) if flag_direction == "above" else (lambda s: s <= threshold)
+        (lambda s, m=None: s >= threshold)
+        if flag_direction == "above"
+        else (lambda s, m=None: s <= threshold)
     )
     ev.evaluate = AsyncMock(
         return_value=EvalResult(evaluator_name=name, score=score, flag=False, latency_ms=5)
