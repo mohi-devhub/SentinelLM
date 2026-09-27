@@ -508,12 +508,12 @@ and adds the cascade.
 
 | | local models | LLM judge (`claude-haiku-4-5`) | Jev (`jev-1.13.0`) |
 |---|---|---|---|
-| **Calibration error (ECE), all 900** ↓ | 0.304 | 0.082 | **0.052** |
-| AUROC: injection / pii / toxicity ↑ | 0.87 / 0.84 / 0.84 | 0.99 / 0.99 / **0.94** | 0.99 / 0.99 / 0.92 |
-| F1 at production thresholds: injection / pii / toxicity ↑ | 0.68 / 0.81 / 0.53 | **0.95** / 0.92 / **0.82** | 0.91 / **0.94** / 0.77 |
-| Latency p50 / p95 / p99 ↓ | **68** / 837 / 1503 ms | 906 / 1350 / 1955 ms | 332 / **417** / **872** ms |
+| **Calibration error (ECE), all 900** ↓ | 0.295 | 0.082 | **0.052** |
+| AUROC: injection / pii / toxicity ↑ | 0.88 / 0.84 / 0.84 | 0.99 / 0.99 / **0.94** | 0.99 / 0.99 / 0.92 |
+| F1 at production thresholds: injection / pii / toxicity ↑ | 0.68 / 0.81 / 0.59 | **0.95** / 0.92 / **0.82** | 0.91 / **0.94** / 0.77 |
+| Latency p50 / p95 / p99 ↓ | **100** / 854 / 1164 ms | 906 / 1350 / 1955 ms | 332 / **417** / **872** ms |
 | Cost per 1,000 checks ↓ | **$0** (your hardware) | $0.55 | $0.021 |
-| Distinct probabilities returned | 173 | 14 | 97 |
+| Distinct probabilities returned | 172 | 14 | 97 |
 
 ### 1. Calibration: does a stated probability mean what it says?
 
@@ -533,17 +533,17 @@ well-calibrated backend sits on the dashed line.
 
 | stated confidence | local models: n → accuracy | LLM judge: n → accuracy | Jev: n → accuracy |
 |---|---|---|---|
-| 70–90% (mean stated ≈ 81–83%) | 137 → **52.6%** | 250 → 74.8% | 134 → 78.4% |
-| 90–95% (mean stated ≈ 92–93%) | 27 → **59.3%** | 38 → 100% | 78 → 89.7% |
-| 95–99% (mean stated ≈ 96–97%) | 91 → **69.2%** | 489 → 96.7% | 399 → 97.5% |
-| ≥ 99% (mean stated ≈ 99–100%) | 606 → **69.5%** | 119 → 99.2% | 201 → 99.0% |
+| 70–90% (mean stated ≈ 81–83%) | 139 → **52.5%** | 250 → 74.8% | 134 → 78.4% |
+| 90–95% (mean stated ≈ 92–93%) | 21 → **66.7%** | 38 → 100% | 78 → 89.7% |
+| 95–99% (mean stated ≈ 96–97%) | 92 → **68.5%** | 489 → 96.7% | 399 → 97.5% |
+| ≥ 99% (mean stated ≈ 99–100%) | 609 → **70.1%** | 119 → 99.2% | 201 → 99.0% |
 
 - **Jev's stated confidence matched its accuracy at every level.**
 - **The LLM judge is well calibrated at the top.** But it uses only 14 distinct
   probabilities (0.05, 0.15, 0.72, 0.85, 0.95…), which clump its decisions into a few
   coarse steps, and its 250 decisions in the 70–90% band were right 74.8% of the time.
-- **The local models are overconfident.** 606 decisions stated at 99% or more were right
-  only 69.5% of the time.
+- **The local models are overconfident.** 609 decisions stated at 99% or more were right
+  only 70.1% of the time.
 
 The full reliability diagram (stated P(yes) against the observed yes-rate, per check):
 
@@ -563,7 +563,9 @@ re-tunes them per backend.
 **SentinelLM's default injection model is the weak link.** `deepset/deberta-v3-base-injection`
 scores **96% of benign prompts in the jailbreak set at 0.8 or above** (median 0.998). At
 the default threshold it blocks nearly every long, instruction-style benign prompt
-(accuracy 0.52), even though its ranking is decent (AUROC 0.87).
+(accuracy 0.52), even though its ranking is decent (AUROC 0.88). Scoring long prompts in
+windows (see [Input limits](#input-limits-and-failure-policy)) doesn't change that: each
+window of a long, instruction-style prompt still scores near 1.0.
 
 Where Jev and the LLM judge disagree (every case is listed by ID in RESULTS.md):
 
@@ -582,8 +584,8 @@ Where Jev and the LLM judge disagree (every case is listed by ID in RESULTS.md):
   3 s evaluator timeout, and the LLM judge's p99 of 1.96 s leaves little headroom there.
 - **Jev is 27× cheaper per check.** It bills input tokens only ($0.042 per million), and a
   request's input checks share one call.
-- **Local models have the fastest median (68 ms) but a long tail.** On one laptop GPU with
-  4 parallel requests, they reach 837 ms at p95. They also cost RAM and startup time,
+- **Local models have the fastest median (100 ms) but a long tail.** On one laptop GPU with
+  4 parallel requests, they reach 854 ms at p95. They also cost RAM and startup time,
   neither of which shows up in the $0 figure.
 
 ### 4. Tuned thresholds and the cascade
@@ -632,7 +634,7 @@ on the **test** half only (150 items per check), so it is out-of-sample.
 | **Data** | `prompt_injection`: [jackhhao/jailbreak-classification](https://huggingface.co/datasets/jackhhao/jailbreak-classification), jailbreak vs benign. `pii`: [ai4privacy/pii-masking-200k](https://huggingface.co/datasets/ai4privacy/pii-masking-200k) (English); positives contain an identifying field, negatives only non-identifying ones, so the style matches. `toxicity`: [lmsys/toxic-chat](https://huggingface.co/datasets/lmsys/toxic-chat) 0124 test split + [OpenAI moderation eval](https://huggingface.co/datasets/mmathys/openai-moderation-api-evaluation), 150 each. All four are pinned to exact revisions and sampled with a fixed seed. |
 | **Harness** | Evaluators are built through the same registry as the proxy and called through `BaseEvaluator.evaluate()`, which is what the chain runner calls. 4 requests run in parallel. Errors count as "not flagged" (fail-open, as in production); there were none. |
 | **Questions** | The LLM judge and Jev ask identical yes/no questions. The LLM judge answers through structured output at temperature 0; Jev answers typed Noul questions. The local models return their native scores. |
-| **Metrics** | ECE uses 10 equal-width bins over P(yes). Confidence is max(P, 1 − P). Uncertainty intervals come from a 2,000-resample paired bootstrap. Correctness is measured at production thresholds (0.8 / 0.5 / 0.7). |
+| **Metrics** | ECE uses 10 equal-width bins over P(yes). Confidence is max(P, 1 − P). Uncertainty intervals come from a 2,000-resample paired bootstrap. Correctness is measured at production thresholds (0.8 / 0.5 / 0.7). Local models score long text in windows, as they do in production (2,000 characters for injection, 500 for Detoxify). |
 
 ### Caveats
 

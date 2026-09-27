@@ -10,17 +10,17 @@ per-item results in `results/`.
 
 **Jev had the best calibration overall.** Pooled across all 900 items, its Expected
 Calibration Error (ECE) was **0.052**, against **0.082** for the LLM judge (claude-haiku-4-5)
-and **0.304** for the local models. The 95% paired-bootstrap interval for the LLM−Jev
+and **0.295** for the local models. The 95% paired-bootstrap interval for the LLM−Jev
 difference is [+0.017, +0.041], so the gap is unlikely to be noise. Jev did this while
 being **2.7× faster at p50** (332 ms vs 906 ms) and **27× cheaper per check** than the
 LLM judge.
 
 | | local models | LLM judge | Jev |
 |---|---|---|---|
-| ECE, all 900 (lower is better) | 0.304 | 0.082 | **0.052** |
-| p50 / p99 latency | **68** / 1503 ms | 906 / 1955 ms | 332 / **872** ms |
+| ECE, all 900 (lower is better) | 0.295 | 0.082 | **0.052** |
+| p50 / p99 latency | **100** / 1164 ms | 906 / 1955 ms | 332 / **872** ms |
 | $ per 1k checks | **$0** (your hardware) | $0.55 | $0.021 |
-| AUROC (injection / pii / toxicity) | 0.87 / 0.84 / 0.84 | 0.99 / 0.99 / **0.94** | 0.99 / 0.99 / 0.92 |
+| AUROC (injection / pii / toxicity) | 0.88 / 0.84 / 0.84 | 0.99 / 0.99 / **0.94** | 0.99 / 0.99 / 0.92 |
 
 ## What we found
 
@@ -36,11 +36,12 @@ LLM judge.
    (LLM 0.036, Jev 0.050, interval for the difference [−0.029, +0.007]).
 3. **SentinelLM's current injection model is badly miscalibrated.**
    `deepset/deberta-v3-base-injection` gave **96% of benign prompts a score of 0.8 or more**
-   (median 0.998). Its 606 decisions at "99.9% confident" were right only 69.5% of the time.
+   (median 0.998). Across all three local checks, the 609 decisions stated at 99% or more
+   were right only 70.1% of the time.
    With today's 0.8 threshold it would block almost every long, instruction-style benign
    prompt in this set (accuracy 0.52). The model does separate the classes somewhat
-   (AUROC 0.87), but its probabilities can't be trusted. Presidio and Detoxify are
-   overconfident too, just less so (ECE 0.19 and 0.26).
+   (AUROC 0.88), but its probabilities can't be trusted. Presidio and Detoxify are
+   overconfident too, just less so (ECE 0.19 and 0.23).
 4. **Accuracy is close between Jev and the LLM judge. Neither dominates:**
    - AUROC is tied within its confidence interval on every check.
    - At the production thresholds, the LLM judge has higher F1 on `prompt_injection` (0.951 vs 0.909) and `toxicity` (0.819 vs 0.768). Jev is higher on `pii` (0.937 vs 0.921).
@@ -72,7 +73,7 @@ escalation band were chosen on the tune half, and every number here is from the 
    both remote backends. Both are underconfident on true positives, so their best
    thresholds are low (Jev 0.3 / 0.3 / 0.45; LLM judge 0.25 / 0.15 / 0.15). `config.yaml`
    now ships these for the remote backends. The local defaults are unchanged; tuning would
-   help local toxicity most (0.514 → 0.739 at a threshold of 0.05).
+   help local toxicity most (0.579 → 0.764 at a threshold of 0.05).
 2. **Cascade** (`guardrails.backend: cascade`). Jev answers every check, and a check is
    escalated to the LLM judge only when |P_jev − t_jev| < 0.2. It matches the LLM judge on
    injection and PII at 1/8 of the cost, escalating 9.6% of checks; p50 325 ms, p95 1325
@@ -100,7 +101,7 @@ escalation band were chosen on the tune half, and every number here is from the 
   `sentinel/evaluators/backends/__init__.py`).
   - The LLM judge returns a verbalised probability through structured output, at temperature 0.
   - Jev answers typed Noul questions.
-  - The local models return their native scores: DeBERTa P(injection), the maximum Presidio entity confidence, and the maximum Detoxify dimension.
+  - The local models return their native scores: DeBERTa P(injection), the maximum Presidio entity confidence, and the maximum Detoxify dimension. As in production, long text is scored in windows (2,000 characters for DeBERTa, 500 for Detoxify) and the highest window wins.
 - **Metrics:**
   - ECE uses 10 equal-width bins over P(yes) and is reported with a Brier score.
   - Confidence is max(P, 1−P).
@@ -133,11 +134,13 @@ escalation band were chosen on the tune half, and every number here is from the 
 - **Jev is early access.** Results are from `jev-1.13.0` (`jev-latest` on 2026-09-27). The
   model, pricing ($0.042 per million input tokens, output free) and rate limits may
   change. Re-run the harness when they do.
-- **Code versions.** The Jev run used a later commit (`8b8efc0`) than the local and LLM
-  runs (`395c256`), and the cascade run a later one still (recorded in its
-  `results/cascade.meta.json`). The only changes in between were the Jev backend itself, an
-  error-path fallback (not triggered: zero errors) and the pinned hallucination-model
-  revision (not one of the benchmarked checks).
+- **Code versions.** Each run records its commit in `results/<backend>.meta.json`: LLM judge
+  `395c256`, Jev `8b8efc0`, cascade `10e7479`, local `366fc5e`. The local models were re-run
+  after long text started being scored in windows, which changed 69 injection and 108
+  toxicity items (toxicity F1 0.530 → 0.589; the injection findings are unchanged). The
+  remote runs are unaffected: no item exceeds their 20k/60k-character windows, and the other
+  later changes (multi-message screening, the size cap, `on_error`) live in the proxy and
+  chain, which the harness doesn't go through.
 
 ## Reproduce
 
