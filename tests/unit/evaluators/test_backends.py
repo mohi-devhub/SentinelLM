@@ -253,3 +253,119 @@ def test_backend_threshold_overrides_evaluator_threshold():
     assert injection.threshold() == 0.3  # backend override
     assert pii.threshold() == 0.5  # no override → evaluators.pii.threshold
     assert injection.is_flagged(0.35) and not evs["prompt_injection"].is_flagged(0.35)
+
+
+# ── Cascade ───────────────────────────────────────────────────────────────────
+
+
+def _cascade(jev_system_one: AsyncMock, llm_parse: AsyncMock, chain_timeout: float = 3) -> dict:
+    """Cascade evaluators: mocked Jev batcher first, mocked LLM judge second."""
+    from sentinel.evaluators.backends import jev
+
+    client = MagicMock()
+    client.system_one = jev_system_one
+    jev._batcher = jev._Batcher(client, "jev-test")
+    config = _jev_config()
+    config["guardrails"]["backend"] = "cascade"
+    config["guardrails"]["cascade"] = {"escalate_band": [0.2, 0.8]}
+    config["performance"] = {"evaluator_timeout_seconds": chain_timeout}
+    classes = resolve_classes(config)
+    evs = {n: classes[n](config) for n in ("prompt_injection", "pii")}
+    for ev in evs.values():
+        ev._second._model = MagicMock()
+        ev._second._model.messages.parse = llm_parse
+    return evs
+
+
+@pytest.mark.asyncio
+async def test_cascade_confident_first_answer_is_final():
+    llm = AsyncMock(return_value=_response(0.99))
+    evs = _cascade(AsyncMock(return_value=_jev_response(prompt_injection=0.97)), llm)
+
+    result = await evs["prompt_injection"].evaluate(EvalPayload(input_text="x"))
+
+    assert result.score == 0.97
+    assert result.metadata["escalated"] is False and result.metadata["answered_by"] == "jev"
+    llm.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_cascade_escalates_uncertain_answer_to_llm():
+    llm = AsyncMock(return_value=_response(0.9))
+    evs = _cascade(AsyncMock(return_value=_jev_response(prompt_injection=0.55)), llm)
+
+    result = await evs["prompt_injection"].evaluate(EvalPayload(input_text="x"))
+
+    assert result.score == 0.9
+    meta = result.metadata
+    assert meta["escalated"] is True and meta["answered_by"] == "llm"
+    assert meta["first_p"] == 0.55 and meta["second_p"] == 0.9
+    jev_cost, llm_cost = 1000 * 0.042 / 1e6, (1000 * 1.0 + 10 * 5.0) / 1e6
+    assert meta["cost_usd"] == pytest.approx(jev_cost + llm_cost)
+
+
+@pytest.mark.asyncio
+async def test_cascade_keeps_first_answer_when_escalation_fails():
+    llm = AsyncMock(side_effect=RuntimeError("anthropic 529"))
+    evs = _cascade(AsyncMock(return_value=_jev_response(prompt_injection=0.6)), llm)
+
+    result = await evs["prompt_injection"].evaluate(EvalPayload(input_text="x"))
+
+    assert result.score == 0.6 and result.error is None
+    assert result.metadata["answered_by"] == "jev"
+    assert result.metadata["escalation_error"] == "anthropic 529"
+
+
+@pytest.mark.asyncio
+async def test_cascade_escalation_never_overruns_the_chain_timeout():
+    import asyncio
+    import time
+
+    async def slow_llm(**kw):
+        await asyncio.sleep(5)
+        return _response(0.9)
+
+    evs = _cascade(
+        AsyncMock(return_value=_jev_response(prompt_injection=0.6)),
+        AsyncMock(side_effect=slow_llm),
+        chain_timeout=0.4,
+    )
+
+    start = time.monotonic()
+    result = await evs["prompt_injection"].evaluate(EvalPayload(input_text="x"))
+
+    assert time.monotonic() - start < 0.4  # returned inside the chain's budget
+    assert result.score == 0.6 and "escalation_error" in result.metadata
+
+
+@pytest.mark.asyncio
+async def test_cascade_falls_through_to_llm_when_first_stage_fails():
+    llm = AsyncMock(return_value=_response(0.1))
+    evs = _cascade(AsyncMock(side_effect=RuntimeError("jev down")), llm)
+
+    result = await evs["pii"].evaluate(EvalPayload(input_text="x"))
+
+    assert result.score == 0.1 and result.metadata["answered_by"] == "llm"
+    assert result.metadata["first_error"] == "jev down"
+
+
+@pytest.mark.asyncio
+async def test_cascade_fails_open_when_both_stages_fail():
+    evs = _cascade(AsyncMock(side_effect=RuntimeError("jev down")), AsyncMock(side_effect=OSError))
+
+    result = await evs["pii"].evaluate(EvalPayload(input_text="x"))
+
+    assert result.score is None and result.flag is False and result.error is not None
+
+
+@pytest.mark.asyncio
+async def test_cascade_first_stage_still_batches_input_checks():
+    from sentinel.chain.runner import run_input_chain
+
+    jev_call = AsyncMock(return_value=_jev_response(prompt_injection=0.05, pii=0.03))
+    evs = _cascade(jev_call, AsyncMock())
+
+    await run_input_chain(EvalPayload(input_text="hi"), list(evs.values()))
+
+    jev_call.assert_awaited_once()
+    assert set(jev_call.call_args.kwargs["questions"]) == {"prompt_injection", "pii"}
