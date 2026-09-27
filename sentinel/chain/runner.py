@@ -180,6 +180,11 @@ async def run_input_chain(
                 # Apply threshold logic — evaluators return flag=False; runner sets it
                 if result.score is not None:
                     result.flag = ev.is_flagged(result.score, result.metadata)
+                elif result.error is not None and ev.config.get("on_error") == "block":
+                    # Opt-in fail-closed: an input check that couldn't answer (backend
+                    # outage, timeout) blocks instead of letting the request through.
+                    result.flag = True
+                    result.metadata = {**(result.metadata or {}), "blocked_on_error": True}
 
                 observe_evaluator(
                     ev.name, ev.runs_on, result.latency_ms, result.flag, result.error is not None

@@ -119,6 +119,9 @@ evaluators:
   prompt_injection:
     enabled: true
     threshold: 0.80             # injection probability above which request is blocked
+    # on_error: allow           # allow (default) | block — when this check errors or times
+                                # out (e.g. a remote backend outage), block the request
+                                # instead of failing open. Available on every input check.
     model: "deepset/deberta-v3-base-injection"  # HuggingFace model ID
     device: auto                # auto | cpu | mps
                                 # auto: use MPS if available, else CPU

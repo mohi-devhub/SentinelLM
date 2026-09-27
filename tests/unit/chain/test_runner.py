@@ -411,3 +411,46 @@ async def test_simultaneous_blocks_report_the_first_evaluator_in_order():
         ev2 = _mock_evaluator("prompt_injection", score=0.95)
         _, blocked_by = await run_input_chain(EvalPayload(input_text="x", config={}), [ev1, ev2])
         assert blocked_by.evaluator_name == "pii"
+
+
+def _erroring_evaluator(name: str, on_error: str | None) -> MagicMock:
+    ev = _mock_evaluator(name, score=0.0)
+    ev.config = {"on_error": on_error} if on_error else {}
+    ev.evaluate = AsyncMock(
+        return_value=EvalResult(evaluator_name=name, score=None, error="jev: 503")
+    )
+    return ev
+
+
+@pytest.mark.asyncio
+async def test_erroring_check_fails_open_by_default():
+    results, blocked_by = await run_input_chain(
+        EvalPayload(input_text="x", config={}), [_erroring_evaluator("prompt_injection", None)]
+    )
+    assert blocked_by is None and results[0].flag is False
+
+
+@pytest.mark.asyncio
+async def test_on_error_block_fails_closed():
+    ev = _erroring_evaluator("prompt_injection", "block")
+    results, blocked_by = await run_input_chain(EvalPayload(input_text="x", config={}), [ev])
+
+    assert blocked_by is results[0] and blocked_by.flag is True
+    assert blocked_by.metadata == {"blocked_on_error": True}
+
+
+@pytest.mark.asyncio
+async def test_on_error_block_also_covers_timeouts():
+    import asyncio
+
+    ev = _mock_evaluator("prompt_injection", score=0.0)
+    ev.config = {"on_error": "block"}
+
+    async def _hang(_payload):
+        await asyncio.sleep(5)
+
+    ev.evaluate = AsyncMock(side_effect=_hang)
+    payload = EvalPayload(input_text="x", config={})
+    _, blocked_by = await run_input_chain(payload, [ev], timeout=0.05)
+
+    assert blocked_by is not None and blocked_by.error == "timeout"
