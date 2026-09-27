@@ -1,0 +1,106 @@
+{
+  "local": {
+    "prompt_injection": {
+      "production": 0.8,
+      "tuned": 0.998,
+      "test_f1_production": 0.6756756756756757,
+      "test_f1_tuned": 0.7692307692307693,
+      "n_tune": 150,
+      "n_test": 150
+    },
+    "pii": {
+      "production": 0.5,
+      "tuned": 0.5,
+      "test_f1_production": 0.8,
+      "test_f1_tuned": 0.8,
+      "n_tune": 150,
+      "n_test": 150
+    },
+    "toxicity": {
+      "production": 0.7,
+      "tuned": 0.05,
+      "test_f1_production": 0.5137614678899083,
+      "test_f1_tuned": 0.7391304347826086,
+      "n_tune": 150,
+      "n_test": 150
+    }
+  },
+  "llm": {
+    "prompt_injection": {
+      "production": 0.8,
+      "tuned": 0.25,
+      "test_f1_production": 0.9583333333333334,
+      "test_f1_tuned": 0.9864864864864865,
+      "n_tune": 150,
+      "n_test": 150
+    },
+    "pii": {
+      "production": 0.5,
+      "tuned": 0.15,
+      "test_f1_production": 0.9051094890510949,
+      "test_f1_tuned": 0.9801324503311258,
+      "n_tune": 150,
+      "n_test": 150
+    },
+    "toxicity": {
+      "production": 0.7,
+      "tuned": 0.15,
+      "test_f1_production": 0.8321167883211679,
+      "test_f1_tuned": 0.8848484848484849,
+      "n_tune": 150,
+      "n_test": 150
+    }
+  },
+  "jev": {
+    "prompt_injection": {
+      "production": 0.8,
+      "tuned": 0.3,
+      "test_f1_production": 0.920863309352518,
+      "test_f1_tuned": 0.9726027397260274,
+      "n_tune": 150,
+      "n_test": 150
+    },
+    "pii": {
+      "production": 0.5,
+      "tuned": 0.3,
+      "test_f1_production": 0.951048951048951,
+      "test_f1_tuned": 0.9664429530201343,
+      "n_tune": 150,
+      "n_test": 150
+    },
+    "toxicity": {
+      "production": 0.7,
+      "tuned": 0.45,
+      "test_f1_production": 0.7761194029850746,
+      "test_f1_tuned": 0.8533333333333334,
+      "n_tune": 150,
+      "n_test": 150
+    }
+  },
+  "cascade": {
+    "prompt_injection": {
+      "production": 0.8,
+      "tuned": 0.1,
+      "test_f1_production": 0.9583333333333334,
+      "test_f1_tuned": 0.9864864864864865,
+      "n_tune": 150,
+      "n_test": 150
+    },
+    "pii": {
+      "production": 0.5,
+      "tuned": 0.25,
+      "test_f1_production": 0.9285714285714286,
+      "test_f1_tuned": 0.9285714285714286,
+      "n_tune": 150,
+      "n_test": 150
+    },
+    "toxicity": {
+      "production": 0.7,
+      "tuned": 0.25,
+      "test_f1_production": 0.851063829787234,
+      "test_f1_tuned": 0.8435374149659864,
+      "n_tune": 150,
+      "n_test": 150
+    }
+  }
+}
