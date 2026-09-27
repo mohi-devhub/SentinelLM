@@ -48,6 +48,9 @@ class CascadeEvaluator(RemoteCheckEvaluator):
             self.full_config.get("performance", {}).get("evaluator_timeout_seconds", 3)
         )
         self._model = (self._first, self._second)
+        self._model_names = tuple(  # e.g. ("jev-latest", "claude-haiku-4-5") for reports
+            stage.backend_config.get("model", stage.backend) for stage in self._model
+        )
 
     async def _ask(self, text: str) -> tuple[float, dict]:
         start = time.monotonic()

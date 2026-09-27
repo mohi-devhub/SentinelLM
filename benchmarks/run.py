@@ -64,6 +64,8 @@ async def _one(ev: BaseEvaluator, item: dict, config: dict) -> dict:
         "latency_ms": latency,
         "cost_usd": meta.get("cost_usd", 0.0),
         "input_tokens": meta.get("input_tokens"),
+        "answered_by": meta.get("answered_by"),  # cascade only: which stage decided
+        "escalation_error": meta.get("escalation_error"),  # cascade: first answer kept
         "error": error,
     }
 
@@ -106,7 +108,8 @@ async def run(backend: str, limit: int | None, concurrency: int, config_path: st
     meta = {
         "backend": backend,
         "models": {
-            name: getattr(ev, "backend_config", {}).get("model") or type(ev).__name__
+            name: getattr(ev, "backend_config", {}).get("model")
+            or ("→".join(ev._model_names) if hasattr(ev, "_model_names") else type(ev).__name__)
             for name, ev in evaluators.items()
         },
         "thresholds": {name: ev.threshold() for name, ev in evaluators.items()},
@@ -126,7 +129,7 @@ if __name__ == "__main__":
     from benchmarks.report import print_summary  # noqa: PLC0415
 
     p = argparse.ArgumentParser()
-    p.add_argument("--backend", required=True, choices=["local", "llm", "jev"])
+    p.add_argument("--backend", required=True, choices=["local", "llm", "jev", "cascade"])
     p.add_argument("--limit", type=int, default=None, help="items per check (smoke runs)")
     p.add_argument("--concurrency", type=int, default=4)
     p.add_argument("--config", default="config.yaml")
