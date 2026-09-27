@@ -27,6 +27,8 @@ class Settings(BaseSettings):
     openai_api_key: str = Field("", alias="OPENAI_API_KEY")
     anthropic_api_key: str = Field("", alias="ANTHROPIC_API_KEY")
     gemini_api_key: str = Field("", alias="GEMINI_API_KEY")
+    # TypeSafe Jev — guardrails.backend: jev
+    jev_api_key: str = Field("", alias="JEV_KEY")
 
     # Observability — standard OTel env var names (not SENTINEL_-prefixed) so
     # any OTLP-compatible backend that autodetects them just works. Empty
