@@ -10,7 +10,7 @@ Each check's 300 items are split 50/50 (stratified, seed 7). Everything below is
 |---|---|---|---|---|
 | local | prompt_injection | 0.8 → 0.676 | **0.998** → 0.769 | +0.094 |
 | local | pii | 0.5 → 0.800 | **0.5** → 0.800 | +0.000 |
-| local | toxicity | 0.7 → 0.514 | **0.05** → 0.739 | +0.225 |
+| local | toxicity | 0.7 → 0.579 | **0.05** → 0.764 | +0.185 |
 | llm | prompt_injection | 0.8 → 0.958 | **0.25** → 0.986 | +0.028 |
 | llm | pii | 0.5 → 0.905 | **0.15** → 0.980 | +0.075 |
 | llm | toxicity | 0.7 → 0.832 | **0.15** → 0.885 | +0.053 |

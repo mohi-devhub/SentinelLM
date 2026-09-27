@@ -17,8 +17,8 @@
       "toxicity": {
         "production": 0.7,
         "tuned": 0.05,
-        "test_f1_production": 0.5137614678899083,
-        "test_f1_tuned": 0.7391304347826086
+        "test_f1_production": 0.5789473684210527,
+        "test_f1_tuned": 0.7638888888888888
       }
     },
     "llm": {

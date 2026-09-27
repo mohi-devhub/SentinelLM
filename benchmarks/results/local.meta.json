@@ -10,9 +10,42 @@
     "pii": 0.5,
     "toxicity": 0.7
   },
+  "guardrails": {
+    "backend": "local",
+    "llm": {
+      "model": "claude-haiku-4-5",
+      "timeout_seconds": 10,
+      "input_usd_per_mtok": 1.0,
+      "output_usd_per_mtok": 5.0,
+      "fallback": "open",
+      "thresholds": {
+        "prompt_injection": 0.25,
+        "pii": 0.15,
+        "toxicity": 0.15
+      }
+    },
+    "jev": {
+      "model": "jev-latest",
+      "timeout_seconds": 2,
+      "max_retries": 1,
+      "input_usd_per_mtok": 0.042,
+      "fallback": "open",
+      "thresholds": {
+        "prompt_injection": 0.3,
+        "pii": 0.3,
+        "toxicity": 0.45
+      }
+    },
+    "cascade": {
+      "first": "jev",
+      "escalate_to": "llm",
+      "escalate_within": 0.2,
+      "escalation_timeout_seconds": 2.0
+    }
+  },
   "n": 900,
   "concurrency": 4,
-  "wall_s": 47.29,
-  "run_at": "2026-09-27T09:05:36+00:00",
-  "git_sha": "395c256"
+  "wall_s": 46.88,
+  "run_at": "2026-09-27T11:10:50+00:00",
+  "git_sha": "366fc5e"
 }
