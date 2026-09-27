@@ -1,0 +1,18 @@
+{
+  "backend": "llm",
+  "models": {
+    "prompt_injection": "claude-haiku-4-5",
+    "pii": "claude-haiku-4-5",
+    "toxicity": "claude-haiku-4-5"
+  },
+  "thresholds": {
+    "prompt_injection": 0.8,
+    "pii": 0.5,
+    "toxicity": 0.7
+  },
+  "n": 900,
+  "concurrency": 4,
+  "wall_s": 225.04,
+  "run_at": "2026-09-27T09:08:27+00:00",
+  "git_sha": "395c256"
+}

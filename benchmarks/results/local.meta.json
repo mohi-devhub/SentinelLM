@@ -1,0 +1,18 @@
+{
+  "backend": "local",
+  "models": {
+    "prompt_injection": "PromptInjectionEvaluator",
+    "pii": "PIIEvaluator",
+    "toxicity": "ToxicityEvaluator"
+  },
+  "thresholds": {
+    "prompt_injection": 0.8,
+    "pii": 0.5,
+    "toxicity": 0.7
+  },
+  "n": 900,
+  "concurrency": 4,
+  "wall_s": 47.29,
+  "run_at": "2026-09-27T09:05:36+00:00",
+  "git_sha": "395c256"
+}
