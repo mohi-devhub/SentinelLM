@@ -9,6 +9,7 @@ from sentinel.api.proxy import (
     _UNTRUSTED_BOUNDARY_INSTRUCTION,
     Message,
     _merge_message_results,
+    _oversized_input,
     _user_message_indices,
     _wrap_untrusted_content,
 )
@@ -133,3 +134,28 @@ def test_single_message_results_are_unchanged():
     result = _r("pii", 0.1)
     merged, blocked_by = _merge_message_results([(0, [result], None)])
     assert merged == [result] and result.metadata is None and blocked_by is None
+
+
+# ── Input size cap ───────────────────────────────────────────────────────────
+
+
+def test_input_over_the_cap_is_blocked_counting_every_user_message():
+    messages = _msgs(("user", "a" * 600), ("assistant", "b" * 5000), ("user", "c" * 500))
+    config = {"performance": {"max_input_chars": 1000}}
+
+    result = _oversized_input(messages, [0, 2], config)
+
+    assert result is not None and result.flag and result.evaluator_name == "input_size"
+    assert result.metadata == {"chars": 1100, "max_input_chars": 1000}
+
+
+def test_input_at_or_under_the_cap_is_screened_normally():
+    messages = _msgs(("user", "a" * 1000))
+    assert _oversized_input(messages, [0], {"performance": {"max_input_chars": 1000}}) is None
+
+
+def test_cap_defaults_on_and_can_be_disabled_or_shadowed():
+    huge = _msgs(("user", "a" * 50_000))
+    assert _oversized_input(huge, [0], {}) is not None  # default 32k cap applies
+    assert _oversized_input(huge, [0], {"performance": {"max_input_chars": 0}}) is None
+    assert _oversized_input(huge, [0], {"app": {"shadow_mode": True}}) is None

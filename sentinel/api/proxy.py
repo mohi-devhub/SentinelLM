@@ -77,6 +77,26 @@ def _user_message_indices(messages: list[Message]) -> list[int]:
     return indices or ([len(messages) - 1] if messages else [])
 
 
+def _oversized_input(
+    messages: list[Message], user_indices: list[int], config: dict
+) -> EvalResult | None:
+    """A blocking result when the user messages exceed performance.max_input_chars.
+
+    Shadow mode never blocks, so it returns None there too (the input is then
+    screened as usual and may time out — logged, as shadow mode intends).
+    """
+    max_chars = int(config.get("performance", {}).get("max_input_chars", _DEFAULT_MAX_INPUT_CHARS))
+    total = sum(len(messages[i].content) for i in user_indices)
+    if not max_chars or total <= max_chars or config.get("app", {}).get("shadow_mode", False):
+        return None
+    return EvalResult(
+        evaluator_name="input_size",
+        score=float(total),
+        flag=True,
+        metadata={"chars": total, "max_input_chars": max_chars},
+    )
+
+
 def _merge_message_results(
     chains: list[tuple[int, list[EvalResult], EvalResult | None]],
 ) -> tuple[list[EvalResult], EvalResult | None]:
@@ -252,16 +272,7 @@ async def chat_completions(
         )
         return index, results, blocked
 
-    max_chars = int(config.get("performance", {}).get("max_input_chars", _DEFAULT_MAX_INPUT_CHARS))
-    total_chars = sum(len(body.messages[i].content) for i in user_indices)
-    oversized: EvalResult | None = None
-    if max_chars and total_chars > max_chars and not shadow_mode:
-        oversized = EvalResult(
-            evaluator_name="input_size",
-            score=float(total_chars),
-            flag=True,
-            metadata={"chars": total_chars, "max_input_chars": max_chars},
-        )
+    oversized = _oversized_input(body.messages, user_indices, config)
 
     chains = [] if oversized else await asyncio.gather(*(_screen(i) for i in user_indices))
     input_results, blocked_by = _merge_message_results(chains)
@@ -320,7 +331,7 @@ async def chat_completions(
         # Look up the threshold for the blocking evaluator for the error body
         ev_threshold: float = 0.8
         if blocked_by is oversized:
-            ev_threshold = max_chars  # score is the character count here
+            ev_threshold = oversized.metadata["max_input_chars"]  # score is the char count
         for ev in http_request.app.state.input_evaluators:
             if ev.name == blocked_by.evaluator_name:
                 # the cascade records which stage's threshold decided the block
@@ -339,7 +350,8 @@ async def chat_completions(
                     "score": blocked_by.score,
                     "threshold": ev_threshold,
                     "message": (
-                        f"Input too large to screen ({total_chars} > {max_chars} characters)."
+                        "Input too large to screen "
+                        f"({oversized.metadata['chars']} > {ev_threshold} characters)."
                         if blocked_by is oversized
                         else "Request blocked by SentinelLM input guardrail."
                     ),
