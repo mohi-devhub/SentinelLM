@@ -77,6 +77,14 @@ class RemoteCheckEvaluator(BaseEvaluator):
         # Read before super().__init__, which calls _load_model()
         self.backend_config: dict = config.get("guardrails", {}).get(self.backend, {})
         super().__init__(config)
+        # fallback: open (default) → an error fails open like every evaluator.
+        # fallback: local → the check's local model answers instead (loaded now,
+        # so startup pays for both; the score is then NOT a calibrated P(yes)).
+        self._fallback: BaseEvaluator | None = None
+        if self.backend_config.get("fallback", "open") == "local":
+            from sentinel.evaluators.registry import EVALUATOR_REGISTRY  # noqa: PLC0415
+
+            self._fallback = EVALUATOR_REGISTRY[self.name](config)
 
     @property
     def check(self) -> Check:
@@ -84,7 +92,13 @@ class RemoteCheckEvaluator(BaseEvaluator):
 
     async def _run_inference(self, payload: EvalPayload) -> tuple[float, dict | None]:
         text = payload.input_text if self.runs_on == "input" else payload.output_text
-        probability, metadata = await self._ask(text or "")
+        try:
+            probability, metadata = await self._ask(text or "")
+        except Exception as e:
+            if self._fallback is None:
+                raise
+            score, metadata = await self._fallback._run_inference(payload)
+            return score, {**(metadata or {}), "fallback": "local", "backend_error": str(e)}
         return min(max(probability, 0.0), 1.0), metadata
 
     async def _ask(self, text: str) -> tuple[float, dict]:
@@ -106,4 +120,8 @@ def backend_classes(backend: str) -> dict[str, type[BaseEvaluator]]:
         from sentinel.evaluators.backends.llm import LlmJudge  # noqa: PLC0415
 
         return _per_check(LlmJudge)
+    if backend == "jev":
+        from sentinel.evaluators.backends.jev import JevEvaluator  # noqa: PLC0415
+
+        return _per_check(JevEvaluator)
     raise ValueError(f"unknown guardrails.backend {backend!r} (expected local | llm | jev)")

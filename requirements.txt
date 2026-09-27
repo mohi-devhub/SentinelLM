@@ -62,6 +62,7 @@ optimum==1.22.0                 # HuggingFace → ONNX export; enables use_onnx:
 openai>=1.50.0               # OpenAI / OpenAI-compatible provider
 anthropic>=0.37.0            # Anthropic Claude provider
 google-genai>=1.0.0          # Google Gemini provider (replaces deprecated google-generativeai)
+typesafe-sdk>=0.7.2,<0.8     # Jev guardrail backend (pre-1.0: 0.7.0 broke serialization)
 
 # ── Statistical analysis (v2 offline eval regression detection) ───────────────
 scipy>=1.14.0               # Mann-Whitney U + Cohen's d; pure-Python fallback when absent

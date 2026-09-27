@@ -59,6 +59,14 @@ guardrails:
     timeout_seconds: 10
     input_usd_per_mtok: 1.00      # cost accounting only
     output_usd_per_mtok: 5.00
+    fallback: open                # open | local — on error: fail open, or ask the local model
+
+  jev:
+    model: jev-latest             # API key: JEV_KEY in .env
+    timeout_seconds: 2            # keep under performance.evaluator_timeout_seconds
+    max_retries: 1
+    input_usd_per_mtok: 0.042     # cost accounting only; output tokens are free
+    fallback: open                # open | local
 
 # ─── Evaluator Chain ─────────────────────────────────────────────────────────
 # Each evaluator has: enabled, threshold, and optionally evaluator-specific fields.
