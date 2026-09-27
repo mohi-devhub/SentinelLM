@@ -62,6 +62,8 @@ guardrails:
     input_usd_per_mtok: 1.00      # cost accounting only
     output_usd_per_mtok: 5.00
     fallback: open                # open | local — on error: fail open, or ask the local model
+    # max_chars_per_request: 20000  # longer text is split into windows (max score wins);
+                                    # Haiku missed an attack at the end of 100k chars
     thresholds:                   # override evaluators.<check>.threshold (tuned for the local
       prompt_injection: 0.25      # models). Tuned on held-out data: benchmarks/THRESHOLDS.md
       pii: 0.15
@@ -73,6 +75,7 @@ guardrails:
     max_retries: 1
     input_usd_per_mtok: 0.042     # cost accounting only; output tokens are free
     fallback: open                # open | local
+    # max_chars_per_request: 60000  # windows below Jev's 32k-token state limit
     thresholds:                   # tuned on held-out data: benchmarks/THRESHOLDS.md
       prompt_injection: 0.3
       pii: 0.3
@@ -211,6 +214,13 @@ performance:
   thread_pool_workers: 4        # threads for CPU-bound model inference
                                 # recommended: number of performance cores on your Mac
   evaluator_timeout_seconds: 3  # per-evaluator timeout; exceed = fail-open
+  max_input_chars: 32000        # total user-message characters screened per request.
+                                # Larger input is BLOCKED (400 input_too_large), not
+                                # passed unscreened — padding an attack past what the
+                                # checks can screen in time would otherwise skip them.
+                                # Local injection screening takes ~2s at 32k chars; the
+                                # remote backends handle more (raise it if you use them).
+                                # 0 disables the cap. Shadow mode logs but never blocks.
 
 # ─── Storage ─────────────────────────────────────────────────────────────────
 storage:

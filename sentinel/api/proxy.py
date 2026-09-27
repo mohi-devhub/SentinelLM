@@ -35,7 +35,14 @@ _BLOCK_CODE: dict[str, str] = {
     "pii": "pii_detected",
     "prompt_injection": "prompt_injection_detected",
     "topic_guardrail": "off_topic",
+    "input_size": "input_too_large",
 }
+
+# Default cap on total user-message characters screened per request. Longer
+# input is blocked, not passed unscreened: past this the local injection model
+# (even windowed) overruns the evaluator timeout, and a check that times out
+# fails open — padding an attack would be enough to skip screening.
+_DEFAULT_MAX_INPUT_CHARS = 32_000
 
 
 # ── Pydantic request model ───────────────────────────────────────────────────
@@ -245,8 +252,20 @@ async def chat_completions(
         )
         return index, results, blocked
 
-    chains = await asyncio.gather(*(_screen(i) for i in user_indices))
+    max_chars = int(config.get("performance", {}).get("max_input_chars", _DEFAULT_MAX_INPUT_CHARS))
+    total_chars = sum(len(body.messages[i].content) for i in user_indices)
+    oversized: EvalResult | None = None
+    if max_chars and total_chars > max_chars and not shadow_mode:
+        oversized = EvalResult(
+            evaluator_name="input_size",
+            score=float(total_chars),
+            flag=True,
+            metadata={"chars": total_chars, "max_input_chars": max_chars},
+        )
+
+    chains = [] if oversized else await asyncio.gather(*(_screen(i) for i in user_indices))
     input_results, blocked_by = _merge_message_results(chains)
+    blocked_by = oversized or blocked_by
 
     # PII redaction applies to whichever user message contained the PII
     redactions: dict[int, str] = {}
@@ -271,6 +290,10 @@ async def chat_completions(
     if blocked_by and not shadow_mode:
         latency_total = int((time.monotonic() - total_start) * 1000)
         sentinel_result = assemble_result(input_results, [], None, latency_total)
+        if blocked_by is oversized:
+            # not an evaluator, so the aggregator can't see it — record it directly
+            sentinel_result.blocked = True
+            sentinel_result.block_reason = "input_too_large"
 
         record = build_request_record(
             sentinel_result=sentinel_result,
@@ -295,7 +318,9 @@ async def chat_completions(
         )
 
         # Look up the threshold for the blocking evaluator for the error body
-        ev_threshold = 0.8
+        ev_threshold: float = 0.8
+        if blocked_by is oversized:
+            ev_threshold = max_chars  # score is the character count here
         for ev in http_request.app.state.input_evaluators:
             if ev.name == blocked_by.evaluator_name:
                 # the cascade records which stage's threshold decided the block
@@ -313,7 +338,11 @@ async def chat_completions(
                     ),
                     "score": blocked_by.score,
                     "threshold": ev_threshold,
-                    "message": "Request blocked by SentinelLM input guardrail.",
+                    "message": (
+                        f"Input too large to screen ({total_chars} > {max_chars} characters)."
+                        if blocked_by is oversized
+                        else "Request blocked by SentinelLM input guardrail."
+                    ),
                 }
             },
         )
