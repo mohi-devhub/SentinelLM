@@ -159,9 +159,11 @@ async def run_input_chain(
         pending: set[asyncio.Task] = set(task_to_ev.keys())
         to_cache: dict[str, dict] = {}
 
-        while pending:
+        while pending and blocked_by is None:
             done, pending = await asyncio.wait(pending, return_when=asyncio.FIRST_COMPLETED)
 
+            # Record every task in `done`, even after a block: they all finished,
+            # and breaking out early would throw away computed results.
             for task in done:
                 try:
                     result = task.result()
@@ -191,11 +193,12 @@ async def run_input_chain(
                 if result.flag and blocked_by is None and _is_actual_block(result):
                     blocked_by = result
                     chain_span.set_attribute("sentinel.chain.blocked_by", result.evaluator_name)
-                    # Cancel remaining tasks — no point running further checks
-                    for p in pending:
-                        p.cancel()
-                    pending = set()
-                    break
+
+        # Short-circuit: cancel siblings still working — no point running further
+        # checks. asyncio.wait builds `done` when it resumes, so every task that had
+        # already finished (e.g. a batched backend's sibling answers) was recorded.
+        for p in pending:
+            p.cancel()
 
         if to_cache and redis is not None and cache_key is not None:
             try:
