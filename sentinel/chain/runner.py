@@ -163,8 +163,9 @@ async def run_input_chain(
             done, pending = await asyncio.wait(pending, return_when=asyncio.FIRST_COMPLETED)
 
             # Record every task in `done`, even after a block: they all finished,
-            # and breaking out early would throw away computed results.
-            for task in done:
+            # and breaking out early would throw away computed results. Evaluator
+            # order (not set order) decides blocked_by when several block at once.
+            for task in sorted(done, key=lambda t: to_run.index(task_to_ev[t])):
                 try:
                     result = task.result()
                 except Exception as exc:

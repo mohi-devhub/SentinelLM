@@ -401,3 +401,13 @@ async def test_output_chain_sets_flags_via_is_flagged():
     results = await run_output_chain(payload, [ev], timeout=3.0)
 
     assert results[0].flag is True
+
+
+@pytest.mark.asyncio
+async def test_simultaneous_blocks_report_the_first_evaluator_in_order():
+    """blocked_by must not depend on set iteration order."""
+    for _ in range(20):
+        ev1 = _mock_evaluator("pii", score=0.95)
+        ev2 = _mock_evaluator("prompt_injection", score=0.95)
+        _, blocked_by = await run_input_chain(EvalPayload(input_text="x", config={}), [ev1, ev2])
+        assert blocked_by.evaluator_name == "pii"
