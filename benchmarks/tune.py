@@ -218,8 +218,33 @@ def markdown(res: dict) -> str:
     return "\n".join(md)
 
 
+def plot(res: dict, out: Path) -> None:
+    """Held-out F1 per check (tuned thresholds) beside cost — the backend-choice chart."""
+    from benchmarks.compare import MUTED, _bars, _finish, plt  # noqa: PLC0415
+
+    t, sim, live = res["thresholds"], res["cascade_sim"], res["cascade_live"]
+    series = ("llm", "jev", "cascade")
+    cascade = live or sim["checks"]
+    f1s = {c: {"llm": t["llm"][c]["test_f1_tuned"], "jev": t["jev"][c]["test_f1_tuned"],
+               "cascade": cascade[c]} for c in CHECKS}  # fmt: skip
+    cost = {"$ / 1k checks": {"llm": sim["llm_usd_per_1k"], "jev": sim["jev_usd_per_1k"],
+                              "cascade": (live or sim)["usd_per_1k"]}}  # fmt: skip
+    fig, axes = plt.subplots(1, 2, figsize=(13, 4.2), gridspec_kw={"width_ratios": [3, 1.2]})
+    _bars(axes[0], list(CHECKS), f1s, backends=series)
+    axes[0].set_ylim(0, 1.15)  # bars start at zero; value labels carry the small gaps
+    axes[0].set_ylabel("F1 on held-out test half", color=MUTED)
+    axes[0].legend(frameon=False, fontsize=8, loc="upper left", ncol=3)
+    axes[0].set_title("Correctness with thresholds tuned per backend", loc="left", fontsize=10)
+    _bars(axes[1], ["$ / 1k checks"], cost, fmt="${:.3f}", backends=series)
+    axes[1].set_title("API cost per 1,000 checks (USD)", loc="left", fontsize=10)
+    run = "live run" if live else "simulated"
+    _finish(fig, f"Held-out comparison — cascade escalates {(live or sim)['escalated']:.0%} "
+                 f"of checks ({run})", out)  # fmt: skip
+
+
 if __name__ == "__main__":
     results = tune()
+    plot(results, BENCH / "plots" / "tuned.png")
     out = BENCH / "results" / "thresholds.json"
     out.write_text(json.dumps(results, indent=2, default=float) + "\n")
     (BENCH / "THRESHOLDS.md").write_text(markdown(results))

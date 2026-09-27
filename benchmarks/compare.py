@@ -28,6 +28,7 @@ STYLE = {
     "local": {"color": "#2a78d6", "marker": "s", "label": "local models"},
     "llm": {"color": "#eb6834", "marker": "o", "label": "LLM judge"},
     "jev": {"color": "#1baf7a", "marker": "^", "label": "Jev"},
+    "cascade": {"color": "#eda100", "marker": "D", "label": "cascade (Jev → LLM)"},
 }
 INK, MUTED, GRID = "#0b0b0b", "#52514e", "#e6e5e1"
 N_BOOT, SEED = 2000, 0
@@ -115,11 +116,18 @@ def _plot_latency(rows: dict, out: Path) -> None:
     _finish(fig, "Latency per check — 900 checks, concurrency 4", out)
 
 
-def _bars(ax, groups: list[str], vals: dict, ci: dict | None = None, fmt: str = "{:.3f}") -> None:
+def _bars(
+    ax,
+    groups: list[str],
+    vals: dict,
+    ci: dict | None = None,
+    fmt: str = "{:.3f}",
+    backends: tuple[str, ...] = BACKENDS,
+) -> None:
     """Grouped bars: one group per entry in `groups`, one bar per backend, value-labelled."""
-    width = 0.26
-    for j, b in enumerate(BACKENDS):
-        xs = np.arange(len(groups)) + (j - 1) * width
+    width = 0.78 / len(backends)
+    for j, b in enumerate(backends):
+        xs = np.arange(len(groups)) + (j - (len(backends) - 1) / 2) * width
         v = np.array([vals[g][b] for g in groups])
         st = STYLE[b]
         err = None
