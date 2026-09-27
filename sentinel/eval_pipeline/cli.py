@@ -13,7 +13,6 @@ from __future__ import annotations
 import asyncio
 import time
 from pathlib import Path
-from typing import Optional
 
 import typer
 import yaml
@@ -314,13 +313,13 @@ def eval_offline(
         "-l",
         help="Human-readable name for this run (must be unique).",
     ),
-    baseline: Optional[str] = typer.Option(
+    baseline: str | None = typer.Option(
         None,
         "--baseline",
         "-b",
         help="Label of a previous offline run to compare against for regression detection.",
     ),
-    config_path: Optional[Path] = typer.Option(
+    config_path: Path | None = typer.Option(
         None,
         "--config",
         help="Path to config.yaml. Defaults to SENTINEL_CONFIG_PATH env var or 'config.yaml'.",
@@ -338,7 +337,7 @@ def eval_offline(
         "--tenant",
         help="Slug of the owning tenant (see `sentinel tenant list-tenants`).",
     ),
-    output: Optional[Path] = typer.Option(
+    output: Path | None = typer.Option(
         None,
         "--output",
         "-o",
@@ -377,7 +376,6 @@ async def _async_offline_run(
     from sentinel.evaluation.dataset import load_offline_dataset  # noqa: PLC0415
     from sentinel.evaluation.engine import OfflineEvaluationEngine  # noqa: PLC0415
     from sentinel.evaluation.stats import compute_statistical_regression  # noqa: PLC0415
-    from sentinel.evaluators.base import BaseEvaluator  # noqa: PLC0415
     from sentinel.evaluators.registry import EVALUATOR_REGISTRY  # noqa: PLC0415
     from sentinel.settings import get_settings  # noqa: PLC0415
     from sentinel.storage.database import create_pool  # noqa: PLC0415
@@ -544,6 +542,7 @@ async def _async_offline_run(
 
     if baseline_run and baseline_run.summary_json:
         # Fetch per-record scores for statistical comparison
+        assert baseline_run.id is not None  # loaded from the DB, so always set
         baseline_scores_by_ev = await get_offline_run_scores(pool, baseline_run.id, tenant_id)
 
         # Build current scores dict from run_results
@@ -569,14 +568,14 @@ async def _async_offline_run(
             base_summary = baseline_run.summary_json.get(ev_name, {})
             base_flags = base_summary.get("flag_count", 0)
 
-            result = compute_statistical_regression(
+            regression = compute_statistical_regression(
                 current_scores=cur_scores,
                 baseline_scores=base_scores,
                 flag_direction=ev_direction.get(ev_name, "above"),  # type: ignore[arg-type]
                 current_flags=cur_flags,
                 baseline_flags=base_flags,
             )
-            statistical_regression[ev_name] = result.to_dict()
+            statistical_regression[ev_name] = regression.to_dict()
 
         # Keep legacy flag-rate regression for backward compat
         from sentinel.eval_pipeline.reporter import compute_regression  # noqa: PLC0415

@@ -14,12 +14,12 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 
 from sentinel.chain.runner import run_input_chain, run_output_chain
+from sentinel.evaluation.dataset import OfflineDatasetRecord
 from sentinel.evaluators.base import EvalPayload, EvalResult
 from sentinel.evaluators.registry import load_evaluators
-from sentinel.evaluation.dataset import OfflineDatasetRecord
 
 
 @dataclass
@@ -72,9 +72,7 @@ class OfflineEvaluationEngine:
         evaluators = load_evaluators(config)
         self._input_evaluators = [e for e in evaluators if e.runs_on == "input"]
         self._output_evaluators = [e for e in evaluators if e.runs_on == "output"]
-        self._timeout = float(
-            config.get("performance", {}).get("evaluator_timeout_seconds", 3)
-        )
+        self._timeout = float(config.get("performance", {}).get("evaluator_timeout_seconds", 3))
 
     async def evaluate_record(
         self,
@@ -92,9 +90,7 @@ class OfflineEvaluationEngine:
         input_results, blocked_by = await run_input_chain(
             payload, self._input_evaluators, self._timeout
         )
-        output_results = await run_output_chain(
-            payload, self._output_evaluators, self._timeout
-        )
+        output_results = await run_output_chain(payload, self._output_evaluators, self._timeout)
         return OfflineEvalResult(
             input_results=input_results,
             output_results=output_results,

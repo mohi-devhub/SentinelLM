@@ -90,9 +90,7 @@ def _fallback(
             "regression" if delta > 0.05 else ("improvement" if delta < -0.05 else "stable")
         )
     else:
-        direction = (
-            "regression" if delta < -0.05 else ("improvement" if delta > 0.05 else "stable")
-        )
+        direction = "regression" if delta < -0.05 else ("improvement" if delta > 0.05 else "stable")
 
     return StatisticalRegressionResult(
         mann_whitney_u=0.0,

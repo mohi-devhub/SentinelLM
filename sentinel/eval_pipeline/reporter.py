@@ -261,8 +261,7 @@ def print_statistical_regression_table(
 
     if any_regression:
         console.print(
-            "\n[red bold]⚠  Statistical regressions detected "
-            "(p < 0.05, effect ≥ small).[/red bold]"
+            "\n[red bold]⚠  Statistical regressions detected (p < 0.05, effect ≥ small).[/red bold]"
         )
     else:
         console.print("\n[green]✓  No statistical regressions detected.[/green]")
