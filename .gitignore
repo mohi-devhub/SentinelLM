@@ -39,3 +39,6 @@ docker/secrets/
 
 # ── OS ────────────────────────────────────────────────────────────────────────
 .DS_Store
+
+# ── Benchmarks (datasets rebuilt by benchmarks/build_dataset.py) ─────────────
+benchmarks/data/
