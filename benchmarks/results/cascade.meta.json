@@ -6,13 +6,46 @@
     "toxicity": "jev-latest\u2192claude-haiku-4-5"
   },
   "thresholds": {
-    "prompt_injection": 0.8,
-    "pii": 0.5,
-    "toxicity": 0.7
+    "prompt_injection": 0.3,
+    "pii": 0.3,
+    "toxicity": 0.45
+  },
+  "guardrails": {
+    "backend": "cascade",
+    "llm": {
+      "model": "claude-haiku-4-5",
+      "timeout_seconds": 10,
+      "input_usd_per_mtok": 1.0,
+      "output_usd_per_mtok": 5.0,
+      "fallback": "open",
+      "thresholds": {
+        "prompt_injection": 0.25,
+        "pii": 0.15,
+        "toxicity": 0.15
+      }
+    },
+    "jev": {
+      "model": "jev-latest",
+      "timeout_seconds": 2,
+      "max_retries": 1,
+      "input_usd_per_mtok": 0.042,
+      "fallback": "open",
+      "thresholds": {
+        "prompt_injection": 0.3,
+        "pii": 0.3,
+        "toxicity": 0.45
+      }
+    },
+    "cascade": {
+      "first": "jev",
+      "escalate_to": "llm",
+      "escalate_within": 0.2,
+      "escalation_timeout_seconds": 2.0
+    }
   },
   "n": 900,
   "concurrency": 4,
-  "wall_s": 111.55,
-  "run_at": "2026-09-27T10:01:51+00:00",
-  "git_sha": "0855cc3"
+  "wall_s": 101.38,
+  "run_at": "2026-09-27T10:24:48+00:00",
+  "git_sha": "10e7479"
 }
