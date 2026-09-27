@@ -190,3 +190,22 @@ def test_backend_nli_does_not_load_consistency_model():
 
     mock_load.assert_not_called()
     assert ev._backend == "nli"
+
+
+# ── Remote-code revision pinning ─────────────────────────────────────────────
+
+
+def test_consistency_model_loads_pinned_revision_unless_overridden():
+    from sentinel.evaluators.output._consistency_model import (  # noqa: PLC0415
+        PINNED_REVISIONS,
+        load_consistency_model,
+    )
+
+    model_id = "vectara/hallucination_evaluation_model"
+    with patch("transformers.AutoModelForSequenceClassification.from_pretrained") as fp:
+        load_consistency_model(model_id)
+        assert fp.call_args.kwargs["revision"] == PINNED_REVISIONS[model_id]
+        load_consistency_model(model_id, "abc123")
+        assert fp.call_args.kwargs["revision"] == "abc123"
+        load_consistency_model("someone/other-model")
+        assert fp.call_args.kwargs["revision"] is None

@@ -91,7 +91,7 @@ class HallucinationEvaluator(BaseEvaluator):
             )
 
             model_id: str = self.config.get("model", _DEFAULT_CONSISTENCY_MODEL)
-            self._model = load_consistency_model(model_id)
+            self._model = load_consistency_model(model_id, self.config.get("revision"))
             return
 
         # ── nli backend ──────────────────────────────────────────────────────

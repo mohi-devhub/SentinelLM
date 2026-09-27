@@ -152,6 +152,8 @@ evaluators:
                                 # nli         = AUC 0.59, ~59% accuracy (previous default)
                                 # See README § Evaluator Accuracy for the full comparison.
     model: "vectara/hallucination_evaluation_model"
+    # revision: <commit sha>    # remote code is pinned (see _consistency_model.py
+                                # PINNED_REVISIONS); set this to pin a different model
                                 # Purpose-built factual-consistency model. Loaded with
                                 # trust_remote_code=True (runs vendor code from HuggingFace,
                                 # not just weights) — set backend: nli below if that's not
