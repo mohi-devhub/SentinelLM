@@ -53,6 +53,7 @@ spacy==3.7.6
 
 # ONNX Runtime (for optimized CPU inference of NLI models)
 onnxruntime==1.19.2
+pyarrow==24.0.0               # Datasets must import with the NumPy 1.x stack used by spaCy.
 optimum==1.22.0                 # HuggingFace → ONNX export; enables use_onnx: true in config
 
 # Prompt Injection (no extra install — uses transformers pipeline)

@@ -25,10 +25,19 @@ _BUCKET_TRUNC: dict[str, str] = {
     "1d": "day",
 }
 
-_FLAG_COLS = (
-    "flag_pii OR flag_prompt_injection OR flag_topic_guardrail "
-    "OR flag_toxicity OR flag_exfiltration OR flag_relevance "
-    "OR flag_hallucination OR flag_faithfulness"
+_FLAG_REASONS = (
+    "pii",
+    "prompt_injection",
+    "topic_guardrail",
+    "toxicity",
+    "exfiltration",
+    "relevance",
+    "hallucination",
+    "faithfulness",
+)
+_FLAG_COLS = " OR ".join(f"flag_{reason}" for reason in _FLAG_REASONS)
+_FLAG_COUNTS = ", ".join(
+    f"COUNT(*) FILTER (WHERE flag_{reason}) AS {reason}" for reason in _FLAG_REASONS
 )
 
 
@@ -126,43 +135,23 @@ async def get_summary_metrics(pool: asyncpg.Pool, tenant_id: UUID) -> dict[str, 
             COALESCE(AVG(latency_total), 0)::int                            AS avg_latency_24h_ms,
             COUNT(*) FILTER (
                 WHERE NOT reviewed AND ({_FLAG_COLS})
-            )                                                               AS unreviewed_flags
+            )                                                               AS unreviewed_flags,
+            {_FLAG_COUNTS}
         FROM requests
         WHERE tenant_id = $1 AND created_at >= NOW() - INTERVAL '24 hours'
     """
 
-    top_flag_query = """
-        SELECT unnested_flag, COUNT(*) AS cnt
-        FROM (
-            SELECT unnest(ARRAY[
-                CASE WHEN flag_pii              THEN 'pii'              END,
-                CASE WHEN flag_prompt_injection THEN 'prompt_injection' END,
-                CASE WHEN flag_topic_guardrail  THEN 'topic_guardrail'  END,
-                CASE WHEN flag_toxicity         THEN 'toxicity'         END,
-                CASE WHEN flag_exfiltration     THEN 'exfiltration'     END,
-                CASE WHEN flag_relevance        THEN 'relevance'        END,
-                CASE WHEN flag_hallucination    THEN 'hallucination'    END,
-                CASE WHEN flag_faithfulness     THEN 'faithfulness'     END
-            ]) AS unnested_flag
-            FROM requests
-            WHERE tenant_id = $1 AND created_at >= NOW() - INTERVAL '24 hours'
-        ) t
-        WHERE unnested_flag IS NOT NULL
-        GROUP BY unnested_flag
-        ORDER BY cnt DESC
-        LIMIT 1
-    """
-
     async with pool.acquire() as conn:
         row = await conn.fetchrow(query, tenant_id)
-        top_flag_row = await conn.fetchrow(top_flag_query, tenant_id)
+
+    top_flag = max(_FLAG_REASONS, key=row.__getitem__)
 
     return {
         "total_requests_24h": row["total_requests_24h"],
         "blocked_requests_24h": row["blocked_requests_24h"],
         "block_rate_24h": _round(row["block_rate_24h"]),
         "avg_latency_24h_ms": row["avg_latency_24h_ms"],
-        "top_flag_reason": top_flag_row["unnested_flag"] if top_flag_row else None,
+        "top_flag_reason": top_flag if row[top_flag] else None,
         "unreviewed_flags": row["unreviewed_flags"],
     }
 
