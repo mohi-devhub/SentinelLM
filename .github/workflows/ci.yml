@@ -100,32 +100,28 @@ jobs:
         run: pytest tests/integration/test_evaluator_loading.py -v
 
   docker-build:
-    name: Docker build check
+    name: Docker build check (${{ matrix.image }})
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - image: api
+            context: .
+          - image: dashboard
+            context: ./dashboard
     steps:
       - uses: actions/checkout@v4
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
 
-      - name: Build API image
+      - name: Build ${{ matrix.image }} image
         uses: docker/build-push-action@v6
         with:
-          context: .
-          file: docker/Dockerfile.api
+          context: ${{ matrix.context }}
+          file: docker/Dockerfile.${{ matrix.image }}
           push: false
-          tags: sentinellm/api:ci
-          # Cache layers in GitHub Actions cache — avoids re-downloading
-          # torch/transformers/spaCy on every run (saves 10-15 min per build).
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
-
-      - name: Build Dashboard image
-        uses: docker/build-push-action@v6
-        with:
-          context: ./dashboard
-          file: docker/Dockerfile.dashboard
-          push: false
-          tags: sentinellm/dashboard:ci
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          tags: sentinellm/${{ matrix.image }}:ci
+          cache-from: type=gha,scope=${{ matrix.image }}
+          cache-to: type=gha,scope=${{ matrix.image }},mode=max
