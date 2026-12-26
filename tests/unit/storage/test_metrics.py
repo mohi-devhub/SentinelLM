@@ -162,49 +162,42 @@ async def test_get_aggregate_metrics_multiple_windows():
 
 
 @pytest.mark.asyncio
-async def test_get_summary_metrics_returns_dict():
+@pytest.mark.parametrize(
+    ("counts", "expected", "unreviewed"),
+    [
+        ({"toxicity": 5, "pii": 2}, "toxicity", 7),
+        ({"exfiltration": 2, "faithfulness": 3}, "faithfulness", 0),
+        ({"pii": 3, "toxicity": 3}, "pii", 3),
+        ({}, None, 0),
+        (None, None, 0),
+    ],
+)
+async def test_summary_counts_each_flag_in_one_query(counts, expected, unreviewed):
     pool, conn = _fake_pool()
-
-    summary_row = MagicMock()
-    summary_row.__getitem__ = lambda self, key: {
+    summary = {
         "total_requests_24h": 500,
         "blocked_requests_24h": 20,
         "block_rate_24h": 0.04,
         "avg_latency_24h_ms": 320,
-        "unreviewed_flags": 7,
-    }[key]
-
-    top_flag_row = MagicMock()
-    top_flag_row.__getitem__ = lambda self, key: {"unnested_flag": "toxicity"}[key]
-
-    conn.fetchrow = AsyncMock(side_effect=[summary_row, top_flag_row])
-
-    result = await get_summary_metrics(pool, _TENANT_ID)
-
-    assert result["total_requests_24h"] == 500
-    assert result["blocked_requests_24h"] == 20
-    assert result["block_rate_24h"] == pytest.approx(0.04)
-    assert result["avg_latency_24h_ms"] == 320
-    assert result["top_flag_reason"] == "toxicity"
-    assert result["unreviewed_flags"] == 7
-
-
-@pytest.mark.asyncio
-async def test_get_summary_metrics_no_top_flag():
-    """When no flags exist, top_flag_reason is None."""
-    pool, conn = _fake_pool()
-
-    summary_row = MagicMock()
-    summary_row.__getitem__ = lambda self, key: {
-        "total_requests_24h": 0,
-        "blocked_requests_24h": 0,
-        "block_rate_24h": 0.0,
-        "avg_latency_24h_ms": 0,
-        "unreviewed_flags": 0,
-    }[key]
-
-    conn.fetchrow = AsyncMock(side_effect=[summary_row, None])
+        "unreviewed_flags": unreviewed,
+    }
+    if counts is None:
+        summary = dict.fromkeys(summary, 0)
+    conn.fetchrow.return_value = {
+        **summary,
+        "pii": 0,
+        "prompt_injection": 0,
+        "topic_guardrail": 0,
+        "toxicity": 0,
+        "exfiltration": 0,
+        "relevance": 0,
+        "hallucination": 0,
+        "faithfulness": 0,
+        **(counts or {}),
+    }
 
     result = await get_summary_metrics(pool, _TENANT_ID)
 
-    assert result["top_flag_reason"] is None
+    conn.fetchrow.assert_awaited_once()
+    assert conn.fetchrow.await_args.args[1] == _TENANT_ID
+    assert result == {**summary, "top_flag_reason": expected}
